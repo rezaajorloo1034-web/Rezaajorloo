@@ -1,0 +1,114 @@
+index.html
+className=['watch','calc','journal'][i]===id?'':'secondary');
+
+}
+
+function renderWatch(){
+
+document.getElementById('watchlist').innerHTML=symbols.map((s,i)=>`
+
+<div class="item"><strong>${s}</strong>
+
+<input type="number" placeholder="قیمت فعلی به ریال" id="price${i}">
+
+<input type="number" placeholder="درصد تغییر" id="change${i}">
+
+</div>`).join('');
+
+}
+
+function addSymbol(){
+
+let s=document.getElementById('symbol').value.trim();
+
+if(!s)return;
+
+symbols.push(s);
+
+localStorage.setItem('symbols',JSON.stringify(symbols));
+
+document.getElementById('symbol').value='';
+
+renderWatch();
+
+}
+
+function calculate(){
+
+let e=+document.getElementById('entry').value;
+
+let s=+document.getElementById('stop').value;
+
+let t=+document.getElementById('target').value;
+
+let r=+document.getElementById('risk').value;
+
+let box=document.getElementById('calcResult');
+
+if(!e||!s||!t||!r||s>=e||t<=e){
+
+box.hidden=false;box.innerHTML='لطفاً قیمت‌ها را درست وارد کن. حد ضرر باید پایین‌تر از ورود و هدف بالاتر از ورود باشد.';return;
+
+}
+
+let qty=Math.floor(r*10/(e-s));
+
+let value=qty*e/10;
+
+let loss=qty*(e-s)/10;
+
+let profit=qty*(t-e)/10;
+
+box.hidden=false;
+
+box.innerHTML=`تعداد پیشنهادی: <b>${qty.toLocaleString('fa-IR')}</b> سهم<br>
+
+ارزش خرید: ${value.toLocaleString('fa-IR')} تومان<br>
+
+زیان تا حد ضرر: ${loss.toLocaleString('fa-IR')} تومان<br>
+
+سود تا هدف: ${profit.toLocaleString('fa-IR')} تومان<br>
+
+نسبت سود به زیان: ${(profit/loss).toFixed(2)} به ۱`;
+
+}
+
+function saveTrade(){
+
+let symbol=document.getElementById('jSymbol').value.trim();
+
+let price=+document.getElementById('jPrice').value;
+
+let qty=+document.getElementById('jQty').value;
+
+let note=document.getElementById('jNote').value;
+
+if(!symbol||!price||!qty){alert('نماد، قیمت و تعداد را وارد کن');return;}
+
+trades.unshift({symbol,price,qty,note,date:new Date().toLocaleDateString('fa-IR')});
+
+localStorage.setItem('trades',JSON.stringify(trades));
+
+renderTrades();
+
+}
+
+function renderTrades(){
+
+document.getElementById('trades').innerHTML=trades.map(t=>
+
+`<div class="item"><b>${t.symbol}</b> — ${t.qty.toLocaleString('fa-IR')} سهم<br>
+
+قیمت: ${t.price.toLocaleString('fa-IR')} ریال<br>
+
+<span class="muted">${t.date} | ${t.note||''}</span></div>`).join('');
+
+}
+
+renderWatch();renderTrades();
+
+</script>
+
+</body>
+
+</html>
