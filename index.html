@@ -1,87 +1,299 @@
-index.html
-className=['watch','calc','journal'][i]===id?'':'secondary');
+
+<html lang="fa" dir="rtl">
+
+<سر>
+
+<meta charset="UTF-8">
+
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<meta name="theme-color" content="#101827">
+
+<title>همراه‌گر</title>
+
+<سبک>
+
+*{box-sizing:border-box}
+
+body{margin:0;padding:18px;background:#101827;color:#f1f5f9;font-family:Tahoma,Arial;line-height:1.9}
+
+هدر{padding:12px 0}
+
+h1{رنگ:#60d6bd;اندازه-فونت:25px;حاشیه:0}
+
+h2{اندازه-فونت: ۱۸ پیکسل؛ رنگ: #۸ee4d2}
+
+‎.sub,.muted{color:#aab8ca;font-size:12px}‎‏ ‏(رنگ:#aab8ca;اندازه-فونت:۱۲px)‎‏
+
+.card{background:#1b293b;border:1px solid #34445a;border-radius:15px;padding:15px;margin:14px 0}
+
+.stats{نمایش:شبکه؛قالب-شبکه-ستون‌ها:۱صفحه ۱صفحه؛فاصله:۹پیکسل}
+
+.stat{background:#263950;padding:12px;border-radius:10px}
+
+.stat small{display:block;color:#aab8ca}
+
+.stat strong{font-size:16px}
+
+.tabs{display:flex;gap:7px;flex-wrap:wrap;margin:15px 0}
+
+دکمه{حاشیه:0;شعاع حاشیه:9px;پدینگ:11px 14px;پس‌زمینه:#42c9ad;رنگ:#09221d;وزن-فونت:bold;اندازه-فونت:14px}
+
+دکمه.ثانویه{پس‌زمینه:#344a63;رنگ:سفید}
+
+ورودی{display:block;width:100%;padding:12px;margin:5px 0 12px;border-radius:9px;border:1px solid #53677f;background:#101c2b;color:white;font-size:16px}
+
+برچسب{اندازه-فونت: ۱۳px;رنگ:#d4deeb}
+
+.result{background:#103638;padding:13px;border-radius:10px;margin-top:12px;white-space:pre-line}
+
+.item{border-bottom:1px solid #40516a;padding:10px 0}
+
+[hidden]{display:none!important}
+
+</style>
+
+</head>
+
+<بدنه>
+
+<هدر>
+
+<h1>همراه‌کار</h1>
+
+<div class="sub">دستیار مدیریت بورس ایران</div>
+
+</هدر>
+
+<div class="card">
+
+<h2>مدیریت سرمایه</h2>
+
+<div class="stats">
+
+<div class="stat"><small>سرمایه هدف</small><strong>۵۰ میلیون تومان</strong></div>
+
+<div class="stat"><small>ریسک هر پیشنهاد</small><strong>۲۰۰ هزار تومان</strong></div>
+
+<div class="stat"><small>حداکثر ریسک باز</small><strong>600 هزار تومان</strong></div>
+
+<div class="stat"><small>سبک جنسی</small><strong>کوتاه‌مدت</strong></div>
+
+</div>
+
+</div>
+
+<div class="tabs">
+
+<button onclick="showPage('watch')">دیده‌بان</button>
+
+<button class="secondary" onclick="showPage('calc')">محاسبه ضد</button>
+
+<button class="secondary" onclick="showPage('journal')">دفتر نمودار</button>
+
+</div>
+
+<section id="watch" class="card">
+
+<h2>دیده‌بان بازار</h2>
+
+<p class="muted">قیمت‌ها را دستی وارد کن. ارتباط زنده هنوز فعال نیست.</p>
+
+<div id="لیست پیگیری‌ها"></div>
+
+<label>افزودن نماد</label>
+
+<input id="symbol" placeholder="مثلاً فملی">
+
+<button onclick="addSymbol()">افزودن</button>
+
+</بخش>
+
+<section id="calc" class="card" hidden>
+
+<h2>ماشین‌حساب</h2>
+
+<label>قیمت ورود (ریال)</label>
+
+<input id="entry" type="number" placeholder="15000">
+
+<label>حد ضرر (ریال)</label>
+
+<input id="stop" type="number" placeholder="14500">
+
+<label>هدف فروش (ریال)</label>
+
+<input id="target" type="number" placeholder="16000">
+
+<label>ریسک مجاز (تومان)</label>
+
+<input id="risk" type="number" value="200000">
+
+<button onclick="calculate()">محاسبه حجم خرید</button>
+
+<div id="calcResult" class="result" hidden></div>
+
+</بخش>
+
+<section id="journal" class="card" hidden>
+
+<h2>دفتر ثبت</h2>
+
+<label>نماد</label>
+
+<input id="jSymbol" placeholder="مثلاً شپنا">
+
+<label>قیمت خرید (ریال)</label>
+
+<input id="jPrice" type="number">
+
+<label>تعداد سهم</label>
+
+<input id="jQty" type="number">
+
+<label>توضیحات</label>
+
+<input id="jNote" placeholder="دلیل ورود یا توضیحات">
+
+<button onclick="saveTrade()">ثبت پیشنهاد</button>
+
+<div id="trades"></div>
+
+</بخش>
+
+<p class="muted">نسخه آزمایشی است. سفارش خرید و فروش ثبت نمی‌کند و قیمت زنده ندارد. پیش از تحقیق، اطلاعات را در کارگزاری بررسی کن.</p>
+
+<اسکریپت>
+
+const defaults=['شپنا','بپویا','ختوسعه','فملی','وبملت'];
+
+‎let symbols=JSON.parse(localStorage.getItem('symbols')||'null')||defaults;‎‏ ...
+
+اجازه دهید trades=JSON.parse(localStorage.getItem('trades')||'[]'); با موفقیت انجام شود.
+
+تابع showPage(id){
+
+‎['watch','calc','journal'].forEach(x=>{‎
+
+document.getElementById(x).hidden=x!==id;
+
+});
 
 }
 
-function renderWatch(){
+تابع renderWatch(){
 
-document.getElementById('watchlist').innerHTML=symbols.map((s,i)=>`
+const box=document.getElementById('لیست پیگیری');
 
-<div class="item"><strong>${s}</strong>
+box.innerHTML='';
 
-<input type="number" placeholder="قیمت فعلی به ریال" id="price${i}">
+symbols.forEach((s,i)=>{
 
-<input type="number" placeholder="درصد تغییر" id="change${i}">
+const div=document.createElement('div');
 
-</div>`).join('');
+div.className='مورد';
 
-}
+const name=document.createElement('strong');
 
-function addSymbol(){
+نام.متن.محتوا=s;
 
-let s=document.getElementById('symbol').value.trim();
+const price=document.createElement('ورودی');
 
-if(!s)return;
+قیمت.نوع='عدد';
 
-symbols.push(s);
+price.placeholder='قیمت فعلی به ریال';
 
-localStorage.setItem('symbols',JSON.stringify(symbols));
+price.id ='قیمت'+i;
 
-document.getElementById('symbol').value='';
+const change=document.createElement('ورودی');
 
-renderWatch();
+تغییر.type='شماره';
 
-}
+change.placeholder='درصد تغییر';
 
-function calculate(){
+change.id ='تغییر'+i;
 
-let e=+document.getElementById('entry').value;
+div.append(نام، قیمت، تغییر)؛
 
-let s=+document.getElementById('stop').value;
+جعبه.اضافه کردن فرزند(div)؛
 
-let t=+document.getElementById('target').value;
-
-let r=+document.getElementById('risk').value;
-
-let box=document.getElementById('calcResult');
-
-if(!e||!s||!t||!r||s>=e||t<=e){
-
-box.hidden=false;box.innerHTML='لطفاً قیمت‌ها را درست وارد کن. حد ضرر باید پایین‌تر از ورود و هدف بالاتر از ورود باشد.';return;
+});
 
 }
 
-let qty=Math.floor(r*10/(e-s));
+تابع addSymbol(){
 
-let value=qty*e/10;
+ورودی const=document.getElementById('symbol');
 
-let loss=qty*(e-s)/10;
+تابع const s=input.value.trim();
 
-let profit=qty*(t-e)/10;
+اگر(!s)برگردد؛
 
-box.hidden=false;
+if(symbols.includes(s){alert('این علامت قبلاً اضافه شده است');return;}
 
-box.innerHTML=`تعداد پیشنهادی: <b>${qty.toLocaleString('fa-IR')}</b> سهم<br>
+نمادها.فشار(ها)؛
 
-ارزش خرید: ${value.toLocaleString('fa-IR')} تومان<br>
+‎localStorage.setItem('symbols',JSON.stringify(symbols));‎‏
 
-زیان تا حد ضرر: ${loss.toLocaleString('fa-IR')} تومان<br>
+ورودی.مقدار='';
 
-سود تا هدف: ${profit.toLocaleString('fa-IR')} تومان<br>
-
-نسبت سود به زیان: ${(profit/loss).toFixed(2)} به ۱`;
+رندر واچ();
 
 }
 
-function saveTrade(){
+تابع محاسبه(){
 
-let symbol=document.getElementById('jSymbol').value.trim();
+const e=Number(document.getElementById('entry').value);
 
-let price=+document.getElementById('jPrice').value;
+const s=Number(document.getElementById('stop').value);
 
-let qty=+document.getElementById('jQty').value;
+const t=Number(document.getElementById('target').value);
 
-let note=document.getElementById('jNote').value;
+const r=Number(document.getElementById('risk').value);
+
+const box=document.getElementById('calcResult');
+
+جعبه.مخفی=نادرست;
+
+اگر (!e||!s||!t||!r||s>=e||t<=e){
+
+box.textContent='اطلاعات را بررسی کن. حد ضرر باید پایین‌تر از ورود و هدف بالاتر از ورود باشد.';
+
+بازگشت؛
+
+}
+
+const qty=Math.floor(r*10/(es));
+
+مقدار ثابت = تعداد * e / 10؛
+
+const loss=qty*(es)/10;
+
+سود ثابت = تعداد * (te) / 10؛
+
+جعبه.متن محتوا=
+
+'تعداد پیشنهادی: '+qty.toLocaleString('fa-IR')+' سهم\n'+
+
+'ارزش خرید: '+value.toLocaleString('fa-IR')+' تومان\n'+
+
+'زیان تا حد ضرر: '+loss.toLocaleString('fa-IR')+' تومان\n'+
+
+'سود تا هدف: '+profit.toLocaleString('fa-IR')+' تومان\n'+
+
+'نسبت سود به زیان: '+(profit/loss).toFixed(2)+' به ۱';
+
+}
+
+تابع saveTrade(){
+
+const symbol=document.getElementById('jSymbol').value.trim();
+
+const price=Number(document.getElementById('jPrice').value);
+
+const qty=Number(document.getElementById('jQty').value);
+
+const note=document.getElementById('jNote').value.trim();
 
 if(!symbol||!price||!qty){alert('نماد، قیمت و تعداد را وارد کن');return;}
 
@@ -89,26 +301,6 @@ trades.unshift({symbol,price,qty,note,date:new Date().toLocaleDateString('fa-IR'
 
 localStorage.setItem('trades',JSON.stringify(trades));
 
-renderTrades();
+رندر معاملات();
 
 }
-
-function renderTrades(){
-
-document.getElementById('trades').innerHTML=trades.map(t=>
-
-`<div class="item"><b>${t.symbol}</b> — ${t.qty.toLocaleString('fa-IR')} سهم<br>
-
-قیمت: ${t.price.toLocaleString('fa-IR')} ریال<br>
-
-<span class="muted">${t.date} | ${t.note||''}</span></div>`).join('');
-
-}
-
-renderWatch();renderTrades();
-
-</script>
-
-</body>
-
-</html>
