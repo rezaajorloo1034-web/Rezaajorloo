@@ -7,9 +7,11 @@ No private endpoints, credentials, orders, or withdrawals are implemented.
 """
 from typing import Any
 import httpx
+import logging
 
 BASE_URL = "https://publicapi.ramzinex.com"
 API_VERSION = "v1.0"
+logger = logging.getLogger(__name__)
 
 
 class ExchangeDataError(RuntimeError):
@@ -24,8 +26,25 @@ async def _get(path: str) -> dict[str, Any]:
             response = await client.get(url)
             response.raise_for_status()
             payload = response.json()
-    except (httpx.HTTPError, ValueError) as exc:
-        raise ExchangeDataError("دریافت اطلاعات عمومی از رمزینکس ناموفق بود.") from exc
+    except httpx.HTTPStatusError as exc:
+        status_code = exc.response.status_code
+        logger.warning("Ramzinex returned HTTP %s for public endpoint", status_code)
+        raise ExchangeDataError(
+            f"دریافت اطلاعات عمومی از رمزینکس ناموفق بود (HTTP {status_code})."
+        ) from exc
+    except httpx.TimeoutException as exc:
+        logger.warning("Timed out while requesting Ramzinex public endpoint")
+        raise ExchangeDataError(
+            "دریافت اطلاعات عمومی از رمزینکس ناموفق بود (timeout)."
+        ) from exc
+    except httpx.HTTPError as exc:
+        logger.warning("Network error while requesting Ramzinex: %s", type(exc).__name__)
+        raise ExchangeDataError(
+            f"ارتباط با رمزینکس ناموفق بود ({type(exc).__name__})."
+        ) from exc
+    except ValueError as exc:
+        logger.warning("Invalid JSON received from Ramzinex public endpoint")
+        raise ExchangeDataError("پاسخ رمزینکس JSON معتبر نیست.") from exc
     if not isinstance(payload, dict):
         raise ExchangeDataError("ساختار پاسخ رمزینکس معتبر نیست.")
     return payload
