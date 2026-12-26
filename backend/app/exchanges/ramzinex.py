@@ -64,7 +64,7 @@ async def get_orderbook(pair_id: int) -> dict[str, Any]:
     if pair_id <= 0:
         raise ValueError("شناسه بازار باید عددی مثبت باشد.")
     payload = await _get(
-        f"/exchange/api/{API_VERSION}/orderbooks/{pair_id}/buys_sells"
+        f"/exchange/api/{API_VERSION}/exchange/orderbooks/{pair_id}/buys_sells"
     )
     data = _data(payload)
 
@@ -99,6 +99,6 @@ async def get_orderbook(pair_id: int) -> dict[str, Any]:
         "currency_note": "واحد قیمت خام مطابق پاسخ صرافی است؛ پیش از نمایش نهایی باید از مشخصات جفت‌ارز تأیید شود.",
         "bids": buys[:20],
         "asks": sells[:20],
-        "source": f"{BASE_URL}/exchange/api/{API_VERSION}/orderbooks/{pair_id}/buys_sells",
+        "source": f"{BASE_URL}/exchange/api/{API_VERSION}/exchange/orderbooks/{pair_id}/buys_sells",
         "verification": "provisional_public_endpoint_observed_orderbook_schema_unverified",
     }
