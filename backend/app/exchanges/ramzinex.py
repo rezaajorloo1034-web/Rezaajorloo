@@ -1,7 +1,8 @@
 """Provisional public-only Ramzinex adapter.
 
-Endpoint paths are taken from a community-maintained integration reference and
-MUST be verified against Ramzinex's current official API docs before production.
+The public pairs endpoint has been observed returning its pair list directly
+inside the top-level "data" field. Order-book response parsing remains
+defensive until its live schema is verified.
 No private endpoints, credentials, orders, or withdrawals are implemented.
 """
 from typing import Any
@@ -10,8 +11,10 @@ import httpx
 BASE_URL = "https://publicapi.ramzinex.com"
 API_VERSION = "v1.0"
 
+
 class ExchangeDataError(RuntimeError):
     pass
+
 
 async def _get(path: str) -> dict[str, Any]:
     url = f"{BASE_URL}{path}"
@@ -27,25 +30,35 @@ async def _get(path: str) -> dict[str, Any]:
         raise ExchangeDataError("ساختار پاسخ رمزینکس معتبر نیست.")
     return payload
 
+
 def _data(payload: dict[str, Any]) -> dict[str, Any]:
-    # Known public responses use status=0 and data={...}; tolerate direct data.
     data = payload.get("data", payload.get("result", payload))
     if isinstance(data, dict) and isinstance(data.get("data"), dict):
         data = data["data"]
     if not isinstance(data, dict):
-        raise ExchangeDataError("ساختار داده رمزینکس قابل تشخیص نیست.")
+        raise ExchangeDataError("ساختار داده دفتر سفارش رمزینکس قابل تشخیص نیست.")
     status = payload.get("status")
     if status not in (None, 0, "0", "ok", "success"):
         raise ExchangeDataError("رمزینکس پاسخ موفق برنگرداند.")
     return data
 
+
 async def get_pairs() -> list[dict[str, Any]]:
     payload = await _get(f"/exchange/api/{API_VERSION}/exchange/pairs")
-    data = _data(payload)
-    pairs = data.get("pairs", data.get("items", []))
-    if not isinstance(pairs, list):
+    status = payload.get("status")
+    if status not in (None, 0, "0", "ok", "success"):
+        raise ExchangeDataError("رمزینکس پاسخ موفق برنگرداند.")
+
+    # The observed public endpoint returns data as a list, not {pairs: [...]}.
+    data: Any = payload.get("data", payload.get("result", payload))
+    if isinstance(data, dict) and isinstance(data.get("data"), list):
+        data = data["data"]
+    if isinstance(data, dict):
+        data = data.get("pairs", data.get("items", []))
+    if not isinstance(data, list):
         raise ExchangeDataError("فهرست بازارهای رمزینکس معتبر نیست.")
-    return [p for p in pairs if isinstance(p, dict)]
+    return [pair for pair in data if isinstance(pair, dict)]
+
 
 async def get_orderbook(pair_id: int) -> dict[str, Any]:
     if pair_id <= 0:
@@ -67,7 +80,8 @@ async def get_orderbook(pair_id: int) -> dict[str, Any]:
         for item in raw:
             try:
                 if isinstance(item, dict):
-                    price, amount = item.get("price"), item.get("amount", item.get("volume"))
+                    price = item.get("price")
+                    amount = item.get("amount", item.get("volume"))
                 elif isinstance(item, (list, tuple)) and len(item) >= 2:
                     price, amount = item[0], item[1]
                 else:
@@ -77,7 +91,6 @@ async def get_orderbook(pair_id: int) -> dict[str, Any]:
                 continue
         return output
 
-    # Ramzinex names the buy side "buys" and sell side "sells".
     buys = levels("buys", "buy")
     sells = levels("sells", "sell")
     return {
@@ -87,5 +100,5 @@ async def get_orderbook(pair_id: int) -> dict[str, Any]:
         "bids": buys[:20],
         "asks": sells[:20],
         "source": f"{BASE_URL}/exchange/api/{API_VERSION}/orderbooks/{pair_id}/buys_sells",
-        "verification": "provisional_community_reference_check_official_docs",
+        "verification": "provisional_public_endpoint_observed_orderbook_schema_unverified",
     }
