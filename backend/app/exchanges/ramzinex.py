@@ -22,13 +22,25 @@ async def _get(path: str) -> dict[str, Any]:
     url = f"{BASE_URL}{path}"
     timeout = httpx.Timeout(8.0, connect=4.0)
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        headers = {
+            "User-Agent": "Mozilla/5.0 (compatible; HamrahTrader/0.4; +https://ramzinex.com)",
+            "Accept": "application/json, text/plain, */*",
+            "Accept-Language": "fa-IR,fa;q=0.9,en-US;q=0.8,en;q=0.7",
+            "Referer": "https://ramzinex.com/",
+            "Origin": "https://ramzinex.com",
+        }
+        async with httpx.AsyncClient(timeout=timeout, headers=headers, follow_redirects=True) as client:
             response = await client.get(url)
             response.raise_for_status()
             payload = response.json()
     except httpx.HTTPStatusError as exc:
         status_code = exc.response.status_code
-        logger.warning("Ramzinex returned HTTP %s for public endpoint", status_code)
+        body_preview = exc.response.text[:400].replace("\\n", " ")
+        logger.warning(
+            "Ramzinex returned HTTP %s for public endpoint; response=%s",
+            status_code,
+            body_preview,
+        )
         raise ExchangeDataError(
             f"دریافت اطلاعات عمومی از رمزینکس ناموفق بود (HTTP {status_code})."
         ) from exc
