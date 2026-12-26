@@ -2,9 +2,10 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 from .config import settings
 from .risk import size_position
-from .exchanges.nobitex import get_orderbook, ExchangeDataError
+from .exchanges.nobitex import get_orderbook as get_nobitex_orderbook, ExchangeDataError as NobitexDataError
+from .exchanges.ramzinex import get_pairs as get_ramzinex_pairs, get_orderbook as get_ramzinex_orderbook, ExchangeDataError as RamzinexDataError
 
-app = FastAPI(title="Hamrah-trader API", version="0.2.0",
+app = FastAPI(title="Hamrah-trader API", version="0.3.0",
               description="Paper-trading foundation. No live orders are supported.")
 
 class SizingRequest(BaseModel):
@@ -44,17 +45,34 @@ def calculate_size(request: SizingRequest):
 @app.get("/market/nobitex/{symbol}")
 async def nobitex_orderbook(symbol: str):
     try:
-        return await get_orderbook(symbol)
+        return await get_nobitex_orderbook(symbol)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except ExchangeDataError as exc:
+    except NobitexDataError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+@app.get("/market/ramzinex/pairs")
+async def ramzinex_pairs():
+    try:
+        return {"exchange": "ramzinex", "pairs": await get_ramzinex_pairs(),
+                "verification": "provisional_community_reference_check_official_docs"}
+    except RamzinexDataError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+@app.get("/market/ramzinex/{pair_id}")
+async def ramzinex_orderbook(pair_id: int):
+    try:
+        return await get_ramzinex_orderbook(pair_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RamzinexDataError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 @app.get("/exchanges/status")
 def exchanges_status():
     return {
         "nobitex": {"connected": True, "mode": "public_read_only"},
-        "ramzinex": {"connected": False, "mode": "pending_official_api_verification"},
+        "ramzinex": {"connected": "provisional", "mode": "public_read_only_unverified"},
         "trading_mode": "paper",
         "live_trading_enabled": False,
     }
