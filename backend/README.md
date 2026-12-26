@@ -5,17 +5,21 @@ This folder is the first server-side foundation for the crypto scanner.
 ## Current safety mode
 
 - Paper trading only. No live order placement exists.
-- No API keys are required for public market-data endpoints.
-- Exchange credentials must never be placed in this repository, frontend JavaScript, or chat.
-- The backend is designed to run separately from GitHub Pages.
+- Nobitex public order-book data is read-only and requires no API token.
+- Ramzinex is not connected yet: its current official API specification must be verified before an adapter is written.
+- No API keys are required for current public market-data endpoints.
+- Never put exchange credentials in this repository, frontend JavaScript, or chat.
+- The backend runs separately from GitHub Pages.
 
-## Planned stages
+## Implemented endpoints
 
-1. Verify current official public market-data APIs for Nobitex and Ramzinex.
-2. Add read-only market-data adapters.
-3. Add a deterministic signal scanner and risk checks.
-4. Add a simulated order ledger with fees/slippage assumptions.
-5. Backtest and monitor before considering any live-trading integration.
+- `GET /health` — service status and safety mode.
+- `GET /risk/limits` — configured risk limits.
+- `POST /risk/size` — paper position sizing.
+- `GET /market/nobitex/BTCIRT` — read-only Nobitex order book.
+- `GET /exchanges/status` — exchange adapter status.
+
+For Nobitex IRT markets, the adapter converts quoted rial prices to toman for display. Verify units against the exchange UI before relying on any value.
 
 ## Run locally
 
