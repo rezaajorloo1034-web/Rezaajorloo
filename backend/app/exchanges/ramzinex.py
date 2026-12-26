@@ -1,0 +1,91 @@
+"""Provisional public-only Ramzinex adapter.
+
+Endpoint paths are taken from a community-maintained integration reference and
+MUST be verified against Ramzinex's current official API docs before production.
+No private endpoints, credentials, orders, or withdrawals are implemented.
+"""
+from typing import Any
+import httpx
+
+BASE_URL = "https://publicapi.ramzinex.com"
+API_VERSION = "v1.0"
+
+class ExchangeDataError(RuntimeError):
+    pass
+
+async def _get(path: str) -> dict[str, Any]:
+    url = f"{BASE_URL}{path}"
+    timeout = httpx.Timeout(8.0, connect=4.0)
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.get(url)
+            response.raise_for_status()
+            payload = response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        raise ExchangeDataError("دریافت اطلاعات عمومی از رمزینکس ناموفق بود.") from exc
+    if not isinstance(payload, dict):
+        raise ExchangeDataError("ساختار پاسخ رمزینکس معتبر نیست.")
+    return payload
+
+def _data(payload: dict[str, Any]) -> dict[str, Any]:
+    # Known public responses use status=0 and data={...}; tolerate direct data.
+    data = payload.get("data", payload.get("result", payload))
+    if isinstance(data, dict) and isinstance(data.get("data"), dict):
+        data = data["data"]
+    if not isinstance(data, dict):
+        raise ExchangeDataError("ساختار داده رمزینکس قابل تشخیص نیست.")
+    status = payload.get("status")
+    if status not in (None, 0, "0", "ok", "success"):
+        raise ExchangeDataError("رمزینکس پاسخ موفق برنگرداند.")
+    return data
+
+async def get_pairs() -> list[dict[str, Any]]:
+    payload = await _get(f"/exchange/api/{API_VERSION}/exchange/pairs")
+    data = _data(payload)
+    pairs = data.get("pairs", data.get("items", []))
+    if not isinstance(pairs, list):
+        raise ExchangeDataError("فهرست بازارهای رمزینکس معتبر نیست.")
+    return [p for p in pairs if isinstance(p, dict)]
+
+async def get_orderbook(pair_id: int) -> dict[str, Any]:
+    if pair_id <= 0:
+        raise ValueError("شناسه بازار باید عددی مثبت باشد.")
+    payload = await _get(
+        f"/exchange/api/{API_VERSION}/orderbooks/{pair_id}/buys_sells"
+    )
+    data = _data(payload)
+
+    def levels(*keys: str) -> list[dict[str, float]]:
+        raw: Any = []
+        for key in keys:
+            if key in data:
+                raw = data[key]
+                break
+        output: list[dict[str, float]] = []
+        if not isinstance(raw, list):
+            return output
+        for item in raw:
+            try:
+                if isinstance(item, dict):
+                    price, amount = item.get("price"), item.get("amount", item.get("volume"))
+                elif isinstance(item, (list, tuple)) and len(item) >= 2:
+                    price, amount = item[0], item[1]
+                else:
+                    continue
+                output.append({"price": float(price), "amount": float(amount)})
+            except (TypeError, ValueError):
+                continue
+        return output
+
+    # Ramzinex names the buy side "buys" and sell side "sells".
+    buys = levels("buys", "buy")
+    sells = levels("sells", "sell")
+    return {
+        "exchange": "ramzinex",
+        "pair_id": pair_id,
+        "currency_note": "واحد قیمت خام مطابق پاسخ صرافی است؛ پیش از نمایش نهایی باید از مشخصات جفت‌ارز تأیید شود.",
+        "bids": buys[:20],
+        "asks": sells[:20],
+        "source": f"{BASE_URL}/exchange/api/{API_VERSION}/orderbooks/{pair_id}/buys_sells",
+        "verification": "provisional_community_reference_check_official_docs",
+    }
