@@ -6,7 +6,7 @@ This is an early server-side foundation for the crypto scanner.
 
 - Paper trading only. No live order placement or withdrawal code exists.
 - Nobitex market data is read-only.
-- Ramzinex market data endpoints are implemented as provisional read-only adapters, based on a community-maintained API reference. The official documentation URL is https://ramzinex.com/exchange/apidocs/apidoc.html; it was not accessible to automated verification during this change. Confirm the current schema, pair IDs, units, and rate limits against the exchange's official docs before relying on this feed.
+- Ramzinex market data endpoints are provisional read-only adapters based on a community-maintained API reference. The official documentation URL is https://ramzinex.com/exchange/apidocs/apidoc.html; it was not accessible to automated verification during this change. Confirm the current schema, pair IDs, units, and rate limits against the exchange's official docs before relying on this feed.
 - No exchange API keys are needed for public market-data calls.
 - Never put exchange credentials in this repository, frontend JavaScript, or chat.
 - GitHub Pages cannot host the always-on backend; deploy this API separately.
@@ -17,11 +17,13 @@ This is an early server-side foundation for the crypto scanner.
 - `GET /risk/limits` — configured risk limits.
 - `POST /risk/size` — paper position sizing.
 - `GET /market/nobitex/{symbol}` — read-only Nobitex order book, e.g. `BTCIRT`.
+- `GET /scan/nobitex/{symbol}` — top-of-book spread and order-book imbalance metrics.
 - `GET /market/ramzinex/pairs` — provisional public pair list.
 - `GET /market/ramzinex/{pair_id}` — provisional public order book.
+- `GET /scan/ramzinex/{pair_id}` — top-of-book spread and order-book imbalance metrics.
 - `GET /exchanges/status` — adapter status and safety mode.
 
-The Nobitex adapter converts IRT quoted prices from rial to toman. Ramzinex quote units are deliberately left as raw exchange values until pair metadata is verified. Do not compare prices across exchanges until both quote currencies and units have been normalized.
+The scanner reports observed spread and top-10-level volume imbalance only. It does not generate a buy/sell recommendation. The Nobitex adapter converts IRT quoted prices from rial to toman. Ramzinex quote units remain raw until pair metadata is verified. Do not compare prices across exchanges until both quote currencies and units have been normalized.
 
 ## Run locally
 
