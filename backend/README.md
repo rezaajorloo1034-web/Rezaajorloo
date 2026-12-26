@@ -10,6 +10,8 @@ This is an early server-side foundation for the crypto scanner.
 - No exchange API keys are needed for public market-data calls.
 - Never put exchange credentials in this repository, frontend JavaScript, or chat.
 - GitHub Pages cannot host the always-on backend; deploy this API separately.
+- The container image runs as a non-root user and binds to the platform-provided port.
+- This is not yet a production-hardened public trading service. Before exposing it publicly, add authentication/rate limiting as appropriate, monitoring, and an operator-controlled shutdown procedure.
 
 ## Endpoints
 
@@ -41,5 +43,18 @@ uvicorn app.main:app --reload
 ```
 
 Open http://127.0.0.1:8000/docs
+
+## Run with Docker
+
+From the repository root:
+
+```bash
+docker build -t hamrah-trader-api ./backend
+docker run --rm -p 8000:8000 hamrah-trader-api
+```
+
+Then check http://127.0.0.1:8000/health and http://127.0.0.1:8000/docs.
+
+The container defaults to `TRADING_MODE=paper`; the application refuses any other mode. No exchange credentials are required or supported by this foundation.
 
 This is a development foundation, not a production trading system. Do not connect real funds.
