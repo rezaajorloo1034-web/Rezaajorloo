@@ -2,8 +2,9 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 from .config import settings
 from .risk import size_position
+from .exchanges.nobitex import get_orderbook, ExchangeDataError
 
-app = FastAPI(title="Hamrah-trader API", version="0.1.0",
+app = FastAPI(title="Hamrah-trader API", version="0.2.0",
               description="Paper-trading foundation. No live orders are supported.")
 
 class SizingRequest(BaseModel):
@@ -40,10 +41,20 @@ def calculate_size(request: SizingRequest):
         "message": result.reason,
     }
 
+@app.get("/market/nobitex/{symbol}")
+async def nobitex_orderbook(symbol: str):
+    try:
+        return await get_orderbook(symbol)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ExchangeDataError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
 @app.get("/exchanges/status")
 def exchanges_status():
     return {
-        "nobitex": {"connected": False, "mode": "not_configured"},
-        "ramzinex": {"connected": False, "mode": "not_configured"},
-        "note": "Exchange adapters are intentionally disabled until current official API specifications are verified.",
+        "nobitex": {"connected": True, "mode": "public_read_only"},
+        "ramzinex": {"connected": False, "mode": "pending_official_api_verification"},
+        "trading_mode": "paper",
+        "live_trading_enabled": False,
     }
