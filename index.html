@@ -1,213 +1,209 @@
-
-
-Skip to content
-Using Gmail with screen readers
-Enable desktop notifications for Gmail.
-   OK  No, thanks
-1 of 233
-فایل برنامه همراه معامله‌گر - index.html
-Inbox
-<!DOCTYPE html>
+<!doctype html>
 <html lang="fa" dir="rtl">
 <head>
-<meta charset="UTF-8">
+<meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#101827">
 <title>همراه معامله‌گر</title>
 <style>
-:root{--bg:#101827;--panel:#1b293b;--panel2:#263950;--line:#34445a;--text:#f1f5f9;--muted:#aab8ca;--green:#60d6bd;--red:#ff8b8b;--gold:#f3c969}
-*{box-sizing:border-box}body{margin:0;padding:16px;background:var(--bg);color:var(--text);font-family:Tahoma,Arial;line-height:1.9}
-main{max-width:900px;margin:auto}header{padding:10px 0 16px}h1{font-size:25px;color:var(--green);margin:0}h2{font-size:18px;margin:0 0 12px;color:#dce7f5}h3{font-size:15px;margin:8px 0;color:#dce7f5}
-.sub,.muted,small{color:var(--muted);font-size:12px}.card{background:var(--panel);border:1px solid var(--line);border-radius:15px;padding:15px;margin:13px 0}
-.stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.stat{background:var(--panel2);padding:11px;border-radius:10px}.stat small{display:block}.stat strong{font-size:16px}
-.tabs{display:flex;gap:7px;flex-wrap:wrap;margin:15px 0}button{border:0;border-radius:9px;padding:10px 13px;background:#42c9ad;color:#09221d;font-weight:bold;font-size:14px;cursor:pointer}
-button.secondary{background:#344a63;color:white}button.danger{background:#713d4a;color:white}button.gold{background:#8c6b25;color:white}
-input,select{display:block;width:100%;padding:11px;margin:5px 0 11px;border-radius:9px;border:1px solid #53677f;background:#101c2b;color:white;font-size:16px}
-label{font-size:13px;color:#d4deeb}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.result{background:#103638;padding:13px;border-radius:10px;margin-top:12px;white-space:pre-line}
-.item{border-bottom:1px solid #40516a;padding:10px 0}.item:last-child{border:0}.pill{display:inline-block;border-radius:20px;padding:1px 9px;background:#344a63;font-size:12px;margin-inline-start:5px}
-.good{color:var(--green)}.bad{color:var(--red)}.warning{color:var(--gold)}[hidden]{display:none!important}
-.actions{display:flex;gap:7px;flex-wrap:wrap;margin-top:10px}.hint{border-right:3px solid var(--gold);padding:8px 11px;background:#302b20;border-radius:8px}
-@media(max-width:520px){body{padding:10px}.grid{grid-template-columns:1fr}.stats{grid-template-columns:1fr 1fr}}
-</style>
-</head>
-<body><main>
-<header><h1>همراه معامله‌گر</h1><div class="sub">دستیار بررسی فرصت‌ها، مدیریت ریسک و ثبت معاملات بورس ایران</div></header>
-<section class="card"><h2>تنظیمات سرمایه و ریسک</h2><div class="stats">
-<div class="stat"><small>سرمایه هدف</small><strong>۵۰ میلیون تومان</strong></div>
-<div class="stat"><small>ریسک پیشنهادی هر معامله</small><strong>۲۰۰ هزار تومان</strong></div>
-<div class="stat"><small>حداکثر ریسک معاملات باز</small><strong>۶۰۰ هزار تومان</strong></div>
-<div class="stat"><small>سبک معاملاتی</small><strong>کوتاه‌مدت</strong></div></div></section>
-<nav class="tabs">
-<button onclick="showTab('scanner',this)">اسکنر فرصت‌ها</button>
-<button class="secondary" onclick="showTab('calc',this)">محاسبه معامله</button>
-<button class="secondary" onclick="showTab('watch',this)">دیده‌بان</button>
-<button class="secondary" onclick="showTab('journal',this)">دفتر معاملات</button>
-</nav>
-<section id="scanner" class="card">
-<h2>اسکنر و امتیازدهی فرصت‌ها</h2>
-<p class="hint muted">این نسخه به داده زنده بورس یا کارگزاری مفید متصل نیست. اطلاعات هر نماد را از دیده‌بان کارگزاری وارد کن؛ امتیاز فقط یک فیلتر کمکی است و سیگنال قطعی خرید نیست.</p>
-<div class="grid">
-<div><label for="sName">نماد</label><input id="sName" placeholder="مثلاً فملی"></div>
-<div><label for="sChange">درصد تغییر روز</label><input id="sChange" type="number" step="0.01" placeholder="مثلاً 2.5"></div>
-<div><label for="sVolume">نسبت حجم به میانگین (برابر)</label><input id="sVolume" type="number" step="0.1" placeholder="مثلاً 1.8"></div>
-<div><label for="sValue">ارزش معاملات (میلیارد ریال)</label><input id="sValue" type="number" step="0.1" placeholder="مثلاً 120"></div>
-<div><label for="sBuy">قدرت خریدار به فروشنده</label><input id="sBuy" type="number" step="0.1" placeholder="مثلاً 1.4"></div>
-<div><label for="sTrend">وضعیت روند</label><select id="sTrend"><option value="1">مثبت / بالای حمایت</option><option value="0">نامشخص</option><option value="-1">منفی / زیر حمایت</option></select></div>
-</div>
-<button onclick="scoreSymbol()">ارزیابی و افزودن به دیده‌بان</button><div id="scoreResult" class="result" hidden></div>
-</section>
-<section id="calc" class="card" hidden><h2>محاسبه‌گر اندازه موقعیت</h2>
-<div class="grid">
-<div><label for="symbol">نماد</label><input id="symbol" placeholder="مثلاً شپنا"></div>
-<div><label for="risk">ریسک مجاز (تومان)</label><input id="risk" type="number" value="200000"></div>
-<div><label for="entry">قیمت ورود (ریال)</label><input id="entry" type="number" placeholder="15000"></div>
-<div><label for="stop">حد ضرر (ریال)</label><input id="stop" type="number" placeholder="14500"></div>
-<div><label for="target">هدف فروش (ریال)</label><input id="target" type="number" placeholder="16000"></div>
-</div>
-<button onclick="calculate()">محاسبه تعداد و ریسک</button><div id="calcResult" class="result" hidden></div>
-</section>
-<section id="watch" class="card" hidden><h2>دیده‌بان نمادها</h2>
-<div class="grid"><div><label for="wSymbol">نماد</label><input id="wSymbol" placeholder="نماد"></div><div><label for="wPrice">قیمت فعلی (ریال)</label><input id="wPrice" type="number" placeholder="قیمت"></div></div>
-<button onclick="addWatch()">افزودن نماد</button><div id="watchList"></div>
-</section>
-<section id="journal" class="card" hidden><h2>دفتر ثبت معاملات</h2><p class="muted">سوابق در حافظه همین مرورگر ذخیره می‌شود؛ پاک‌کردن داده‌های مرورگر ممکن است آن‌ها را حذف کند.</p><div id="journalList"></div>
-<div class="actions"><button class="secondary" onclick="exportJournal()">خروجی CSV</button><button class="danger" onclick="clearJournal()">پاک کردن دفتر معاملات</button></div>
-</section>
-<section class="card"><h2>قواعد استفاده و هشدار</h2><ul class="muted">
-<li>پیش از ورود، قیمت، نقدشوندگی، صف خرید و فروش و اطلاعیه‌های نماد را در منبع معتبر بررسی کن.</li>
-<li>امتیاز اسکنر از داده‌های دستی واردشده محاسبه می‌شود؛ داده اشتباه، نتیجه اشتباه می‌دهد.</li>
-<li>حد ضرر، زیان را در صف فروش، توقف نماد یا شکاف قیمت تضمین نمی‌کند.</li>
-<li>این برنامه سفارش خرید یا فروش ثبت نمی‌کند و به حساب مفید متصل نیست.</li>
-</ul></section>
-</main>
-<script>
-let lastTrade=null;
-const read=(k,d=[])=>{try{return JSON.parse(localStorage.getItem(k)||JSON.stringify(d))}catch(e){return d}};
-const write=(k,v)=>localStorage.setItem(k,JSON.stringify(v));
-const fmt=n=>Number(n).toLocaleString('fa-IR',{maximumFractionDigits:2});
-function showTab(id,btn){['scanner','calc','watch','journal'].forEach(x=>document.getElementById(x).hidden=x!==id);document.querySelectorAll('.tabs button').forEach(b=>b.classList.add('secondary'));btn.classList.remove('secondary');}
-function scoreSymbol(){
- const name=document.getElementById('sName').value.trim(),change=Number(document.getElementById('sChange').value),vol=Number(document.getElementById('sVolume').value),value=Number(document.getElementById('sValue').value),power=Number(document.getElementById('sBuy').value),trend=Number(document.getElementById('sTrend').value);
- const out=document.getElementById('scoreResult');if(!name||!Number.isFinite(change)||!vol||!value||!power){out.hidden=false;out.textContent='نام نماد و همه داده‌ها را کامل وارد کن.';return;}
- let score=0;score+=change>0&&change<5?20:change>=5?10:0;score+=vol>=2?25:vol>=1.3?15:vol>=1?7:0;score+=value>=100?20:value>=30?12:5;score+=power>=2?25:power>=1.3?18:power>=1?8:0;score+=trend===1?10:trend===0?4:0;
- const status=score>=75?'قابل بررسی بیشتر':score>=55?'متوسط':'ضعیف / پرریسک';
- out.hidden=false;out.textContent=`${name} — امتیاز ${score} از 100\\nارزیابی: ${status}\\nاین امتیاز توصیه قطعی خرید نیست.`;
- const list=read('watch',[]);list.unshift({s:name,p:0,score,change,vol,value,power,status,at:new Date().toLocaleString('fa-IR')});write('watch',list);renderWatch();
-}
-function calculate(){
- const symbol=document.getElementById('symbol').value.trim()||'بدون نام',entry=Number(document.getElementById('entry').value),stop=Number(document.getElementById('stop').value),target=Number(document.getElementById('target').value),risk=Number(document.getElementById('risk').value),out=document.getElementById('calcResult');
- if(!entry||!stop||!target||!risk||entry<=stop||target<=entry){out.hidden=false;out.textContent='ورودی‌ها را بررسی کن: حد ضرر باید پایین‌تر از ورود و هدف بالاتر از ورود باشد.';return;}
- const qty=Math.floor((risk*10)/(entry-stop)),value=qty*entry/10,loss=qty*(entry-stop)/10,profit=qty*(target-entry)/10,rr=(target-entry)/(entry-stop);
- lastTrade={symbol,entry,stop,target,qty,value,loss,profit,rr};
- out.hidden=false;out.textContent=`نماد: ${symbol}\\nتعداد پیشنهادی: ${fmt(qty)} سهم\\nارزش خرید: ${fmt(Math.round(value))} تومان\\nزیان تقریبی در حد ضرر: ${fmt(Math.round(loss))} تومان\\nسود تقریبی در هدف: ${fmt(Math.round(profit))} تومان\\nنسبت سود به زیان: ${rr.toFixed(2)}`;
- const b=document.createElement('button');b.textContent='ثبت در دفتر معاملات';b.style.marginTop='10px';b.onclick=saveTrade;out.appendChild(document.createElement('br'));out.appendChild(b);
-}
-function saveTrade(){if(!lastTrade)return;const list=read('trades',[]);list.unshift({...lastTrade,date:new Date().toLocaleDateString('fa-IR'),status:'باز'});write('trades',list);renderJournal();alert('معامله ثبت شد.');}
-function renderJournal(){const box=document.getElementById('journalList');box.innerHTML='';const list=read('trades',[]);if(!list.length){box.textContent='هنوز معامله‌ای ثبت نشده است.';return;}list.forEach((t,i)=>{const d=document.createElement('div');d.className='item';d.textContent=`${t.date} | ${t.symbol} | ${fmt(t.qty)} سهم | ورود ${fmt(t.entry)} | حد ضرر ${fmt(t.stop)} | وضعیت ${t.status||'باز'}`;const b=document.createElement('button');b.className='secondary';b.textContent='بستن معامله';b.style.marginTop='6px';b.onclick=()=>{const l=read('trades',[]);l[i].status='بسته';write('trades',l);renderJournal()};d.appendChild(document.createElement('br'));d.appendChild(b);box.appendChild(d);});}
-function clearJournal(){if(confirm('تمام سوابق معاملات پاک شود؟')){localStorage.removeItem('trades');renderJournal();}}
-function addWatch(){const s=document.getElementById('wSymbol').value.trim(),p=Number(document.getElementById('wPrice').value);if(!s||!p){alert('نماد و قیمت را وارد کن.');return;}const l=read('watch',[]);l.unshift({s,p,at:new Date().toLocaleString('fa-IR')});write('watch',l);renderWatch();document.getElementById('wSymbol').value='';document.getElementById('wPrice').value='';}
-function renderWatch(){const box=document.getElementById('watchList');if(!box)return;box.innerHTML='';read('watch',[]).forEach((x,i)=>{const d=document.createElement('div');d.className='item';d.textContent=`${x.s} — ${x.p?fmt(x.p)+' ریال':'قیمت وارد نشده'} ${x.score!==undefined?' | امتیاز '+fmt(x.score)+'/100':''}`;const b=document.createElement('button');b.className='danger';b.textContent='حذف';b.style.marginTop='5px';b.onclick=()=>{const l=read('watch',[]);l.splice(i,1);write('watch',l);renderWatch()};d.appendChild(document.createElement('br'));d.appendChild(b);box.appendChild(d);});if(!box.children.length)box.textContent='هنوز نمادی ثبت نشده است.';}
-function exportJournal(){const rows=[['date','symbol','entry','stop','target','qty','status'],...read('trades',[]).map(t=>[t.date,t.symbol,t.entry,t.stop,t.target,t.qty,t.status||'open'])];const csv='\\uFEFF'+rows.map(r=>r.map(v=>'"'+String(v??'').replace(/"/g,'""')+'"').join(',')).join('\\n');const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));a.download='hamrah-trader-journal.csv';a.click();URL.revokeObjectURL(a.href);}
-renderJournal();renderWatch();
-</script></body></html>
-Emad azadi
-Attachments
-17:57 (19 minutes ago)
-to me
-
-سلام،
-
-فایل کامل برنامه «همراه معامله‌گر» به‌صورت index.html پیوست شده است.
-
-برای استفاده، فایل را در ویرایشگر مخزن GitHub خود جایگزین محتوای index.html کن و سپس Commit changes را بزن. این نسخه شامل ماشین‌حساب معامله، دیده‌بان دستی و دفتر ثبت معاملات است. هنوز به داده زنده بازار یا حساب کارگزاری مفید متصل نیست.
-
-
- One attachment
-  •  Scanned by Gmail
-index.html
-100%
-This file was shared with you. Avoid entering sensitive info or clicking links that you do not recognise.
-<!DOCTYPE html>
-<html lang="fa" dir="rtl">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#101827">
-<title>همراه معامله‌گر</title>
-<style>
+:root{--bg:#0d1522;--panel:#172437;--panel2:#20334b;--line:#344a63;--text:#f1f5f9;--muted:#aab8ca;--green:#5bd6b3;--red:#ff7888;--gold:#f3c969}
 *{box-sizing:border-box}
-body{margin:0;padding:16px;background:#101827;color:#f1f5f9;font-family:Tahoma,Arial;line-height:1.9}
-header{padding:12px 0}
-h1{font-size:25px;color:#60d6bd;margin:0}
-h2{font-size:18px;color:#d4deeb}
-.sub,.muted{color:#aab8ca;font-size:12px}
-.card{background:#1b293b;border:1px solid #34445a;border-radius:15px;padding:15px;margin:14px 0}
-.stats{display:grid;grid-template-columns:1fr 1fr;gap:9px}
-.stat{background:#263950;padding:12px;border-radius:10px}
-.stat small{display:block;color:#aab8ca}
-.stat strong{font-size:16px}
-.tabs{display:flex;gap:7px;flex-wrap:wrap;margin:15px 0}
-button{border:0;border-radius:9px;padding:11px 14px;background:#42c9ad;color:#09221d;font-weight:bold;font-size:14px;cursor:pointer}
-button.secondary{background:#344a63;color:white}
-button.danger{background:#713d4a;color:white}
-input{display:block;width:100%;padding:12px;margin:5px 0 12px;border-radius:9px;border:1px solid #53677f;background:#101c2b;color:white;font-size:16px}
-label{font-size:13px;color:#d4deeb}
-.result{background:#103638;padding:13px;border-radius:10px;margin-top:12px;white-space:pre-line}
-.item{border-bottom:1px solid #40516a;padding:10px 0}
-[hidden]{display:none!important}
-small{color:#aab8ca}
+body{margin:0;padding:14px;background:var(--bg);color:var(--text);font-family:Tahoma,Arial,sans-serif;line-height:1.85}
+main{max-width:1000px;margin:auto}
+header{padding:10px 4px 16px}
+h1{font-size:25px;color:var(--green);margin:0}
+h2{font-size:18px;margin:0 0 12px}
+h3{font-size:15px;margin:12px 0 6px}
+small,.muted,.hint{color:var(--muted);font-size:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px;margin:12px 0}
+.tabs{display:flex;gap:7px;flex-wrap:wrap;margin:10px 0 14px}
+button{border:0;border-radius:9px;padding:10px 13px;background:#269b83;color:white;font:inherit;cursor:pointer}
+button.secondary{background:#344a63}
+button.danger{background:#713d4a}
+button.gold{background:#8c6b25}
+button:disabled{opacity:.5;cursor:not-allowed}
+.tab.active{background:var(--green);color:#08251e;font-weight:bold}
+.panel{display:none}.panel.active{display:block}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+@media(max-width:600px){.grid{grid-template-columns:1fr}body{padding:10px}}
+label{display:block;font-size:13px;color:#d4deeb;margin:6px 0}
+input,select{display:block;width:100%;padding:11px;margin-top:4px;border-radius:9px;border:1px solid #53677f;background:#0f1b2b;color:white;font:inherit}
+input::placeholder{color:#8191a6}
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.statgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+.stat{background:var(--panel2);padding:10px;border-radius:10px}
+.stat b{display:block;color:var(--green);font-size:18px;direction:ltr;text-align:right}
+table{width:100%;border-collapse:collapse;font-size:12px;margin-top:10px}
+th,td{border-bottom:1px solid var(--line);padding:8px;text-align:right;white-space:nowrap}
+.tablewrap{overflow:auto}
+.good{color:var(--green)}.bad{color:var(--red)}.goldtext{color:var(--gold)}
+.notice{background:#2b2a1c;border:1px solid #66572c;padding:10px;border-radius:10px;color:#f4dda0;font-size:12px}
+.empty{padding:16px;text-align:center;color:var(--muted)}
+hr{border:0;border-top:1px solid var(--line);margin:14px 0}
 </style>
 </head>
 <body>
-<header><h1>همراه معامله‌گر</h1><div class="sub">دستیار مدیریت و تحلیل بورس ایران</div></header>
-<div class="card"><h2>مدیریت سرمایه</h2><div class="stats">
-<div class="stat"><small>سرمایه هدف</small><strong>۵۰ میلیون تومان</strong></div>
-<div class="stat"><small>ریسک هر معامله</small><strong>۲۰۰ هزار تومان</strong></div>
-<div class="stat"><small>حداکثر ریسک باز</small><strong>۶۰۰ هزار تومان</strong></div>
-<div class="stat"><small>سبک معاملاتی</small><strong>کوتاه‌مدت</strong></div>
-</div></div>
-<div class="tabs">
-<button type="button" onclick="showTab('calc',this)">محاسبه معامله</button>
-<button type="button" class="secondary" onclick="showTab('watch',this)">دیده‌بان</button>
-<button type="button" class="secondary" onclick="showTab('journal',this)">دفتر معاملاتی</button>
+<main>
+<header>
+<h1>همراه معامله‌گر</h1>
+<div class="muted">ابزار بررسی فرصت‌ها، مدیریت ریسک و ثبت معاملات کوتاه‌مدت</div>
+</header>
+
+<section class="card">
+<h2>تنظیمات سرمایه و ریسک</h2>
+<div class="grid">
+<label>سرمایه هدف (تومان)<input id="capital" type="number" value="50000000"></label>
+<label>ریسک هر معامله (تومان)<input id="risk" type="number" value="200000"></label>
+<label>حداکثر ریسک معاملات باز (تومان)<input id="maxRisk" type="number" value="600000"></label>
+<label>ریسک باز فعلی (تومان)<input id="openRisk" type="number" value="0"></label>
 </div>
-<section id="calc" class="card"><h2>ماشین حساب معامله<h2>
-<label for="symbol">نام نماد</label><input id="symbol" placeholder="مثلاً ٴپنا">
-<label for="entry">رٌسا، ورود (ریال)</label><input id="entry" type="number" placeholder="15000">
-<label for="stop">حد ضرر (ریال)</label><input id="stop" type="number" placeholder="14500">
-<label for="target">هدف فروش (ریال)</label><input id="target" type="number" placeholder="16000">
-<label for="risk">ریسک مجاز (تومان)</label><input id="risk" type="number" value="200000">
-<button type="button" onclick="calculate()">محاسبه معامله</button><div id="result" class="result" hidden></div>
+<div class="actions"><button onclick="saveSettings()">ذخیره تنظیمات</button></div>
+<div id="settingsMsg" class="hint"></div>
 </section>
-<section id="watch" class="card" hidden><h2>دیده‌بان بازار</h2><p class="muted">قیمت‌ها را دستی وارد کن؛ این نسخه هنوز به داده زنده بازار متصل نیست.</p>
-<label for="wSymbol">نماد</label><input id="wSymbol" placeholder="مثلاً فملی">
-<label for="wPrice">قیمت فعلی (ریال)</label><input id="wPrice" type="number" placeholder="قیمت">
-<button type="button" onclick="addWatch()">افزودن نماد</button><div id="watchList"></div>
+
+<nav class="tabs">
+<button class="tab active" data-tab="scanner">اسکنر فرصت‌ها</button>
+<button class="tab secondary" data-tab="calc">محاسبه‌گر معامله</button>
+<button class="tab secondary" data-tab="watch">دیده‌بان</button>
+<button class="tab secondary" data-tab="journal">دفتر معاملات</button>
+</nav>
+
+<section id="scanner" class="panel active">
+<div class="card">
+<h2>ارزیابی فرصت خرید</h2>
+<div class="notice">این نسخه داده زنده بورس دریافت نمی‌کند. اطلاعات هر نماد را از دیده‌بان کارگزاری یا TSETMC وارد کن؛ امتیاز فقط ابزار غربالگری است و سیگنال قطعی خرید نیست.</div>
+<div class="grid">
+<label>نماد<input id="sSymbol" placeholder="مثلاً شپنا"></label>
+<label>درصد تغییر روزانه<input id="sChange" type="number" step="0.01" placeholder="مثلاً 2.5"></label>
+<label>حجم امروز (سهم)<input id="sVolume" type="number" placeholder="مثلاً 2500000"></label>
+<label>میانگین حجم (سهم)<input id="sAvgVolume" type="number" placeholder="مثلاً 1000000"></label>
+<label>قدرت خریدار به فروشنده<input id="sPower" type="number" step="0.01" placeholder="مثلاً 1.8"></label>
+<label>ارزش معاملات (میلیارد تومان)<input id="sValue" type="number" step="0.1" placeholder="مثلاً 35"></label>
+<label>وضعیت روند<select id="sTrend"><option value="1">صعودی</option><option value="0">خنثی</option><option value="-1">نزولی</option></select></label>
+<label>وضعیت صف/عرضه<select id="sOrder"><option value="1">تقاضای مناسب</option><option value="0">متعادل</option><option value="-1">عرضه سنگین</option></select></label>
+</div>
+<div class="actions"><button onclick="scoreSymbol()">محاسبه امتیاز</button><button class="secondary" onclick="clearScanner()">پاک‌کردن فرم</button></div>
+<div id="scoreResult"></div>
+<div class="actions"><button class="gold" onclick="addScoredToWatch()">افزودن نماد به دیده‌بان</button></div>
+</div>
 </section>
-<section id="journal" class="card" hidden><h2>دفتر ثبت معاملات</h2><div id="journalList"></div><button type="button" class="danger" onclick="clearJournal()">پاک کردن دفتر معاملات</button></section>
-<div class="card"><h2>یادآوری مهم</h2><p class="muted">این برنامه ابزار محاسبه و ثبت معاملات است. اطلاعات بازار زنده نیستند و هیچ سفارشی در کارگزاری مفید ثبت نمی‌کند. حد ضرر نیز زیان را در شرایط صف یا شکاف قیمت تضمین نمی‌کند.</p></div>
+
+<section id="calc" class="panel">
+<div class="card">
+<h2>محاسبه حجم و مدیریت ریسک</h2>
+<div class="grid">
+<label>نماد<input id="cSymbol" placeholder="مثلاً شپنا"></label>
+<label>قیمت ورود (ریال)<input id="entry" type="number" placeholder="مثلاً 15000"></label>
+<label>حد ضرر (ریال)<input id="stop" type="number" placeholder="مثلاً 14500"></label>
+<label>هدف قیمت (ریال)<input id="target" type="number" placeholder="مثلاً 16000"></label>
+<label>ریسک این معامله (تومان)<input id="cRisk" type="number" value="200000"></label>
+</div>
+<div class="actions"><button onclick="calculateTrade()">محاسبه حجم مجاز</button><button class="secondary" onclick="clearCalc()">پاک‌کردن فرم</button></div>
+<div id="calcResult"></div>
+<div class="actions"><button class="gold" onclick="registerTrade()">ثبت در دفتر معاملات</button></div>
+</div>
+</section>
+
+<section id="watch" class="panel">
+<div class="card">
+<h2>دیده‌بان نمادها</h2>
+<div class="grid">
+<label>نماد<input id="wSymbol" placeholder="نماد"></label>
+<label>قیمت فعلی (ریال)<input id="wPrice" type="number" placeholder="اختیاری"></label>
+</div>
+<div class="actions"><button onclick="addWatch()">افزودن به دیده‌بان</button><button class="secondary" onclick="exportWatch()">خروجی CSV</button></div>
+<div id="watchList"></div>
+</div>
+</section>
+
+<section id="journal" class="panel">
+<div class="card">
+<h2>دفتر ثبت معاملات</h2>
+<div class="actions"><button class="secondary" onclick="exportJournal()">خروجی CSV معاملات</button></div>
+<div id="journalList"></div>
+</div>
+</section>
+
+<section class="card">
+<div class="muted">نسخه کمکی و آموزشی — پیش از معامله، وضعیت بازار، نقدشوندگی، اطلاعیه‌ها و حد ضرر را مستقل بررسی کن. این برنامه به کارگزاری مفید متصل نیست و سفارشی ارسال نمی‌کند.</div>
+</section>
+</main>
 <script>
-let lastTrade=null;
-function showTab(id,btn){['calc','watch','journal'].forEach(x=>document.getElementById(x).hidden=x!==id);document.querySelectorAll('.tabs button').forEach(b=>b.classList.add('secondary'));btn.classList.remove('secondary');}
-function calculate(){
- const symbol=document.getElementById('symbol').value.trim()||'بدون نام';
- const entry=Number(document.getElementById('entry').value),stop=Number(document.getElementById('stop').value),target=Number(document.getElementById('target').value),risk=Number(document.getElementById('risk').value);
- const out=document.getElementById('result');
- if(!entry||!stop||!target||!risk||entry<=stop||target<=entry){out.hidden=false;out.textContent='اطلاعات را بررسی کن. حد ضرر باید پایین‌تر از ورود و هدف بالاتر از ورود باشد.';return;}
- const qty=Math.floor((risk*10)/(entry-stop)),value=qty*entry/10,loss=qty*(entry-stop)/10,profit=qty*(target-entry)/10,rr=(target-entry)/(entry-stop);
- lastTrade={symbol,entry,stop,target,qty,value,loss,profit};
- out.hidden=false;out.textContent='نماد: '+symbol+'\nتعداد پیشنهادی: '+qty.toLocaleString('fa-IR')+' سهم'+'\nارزش خرید: '+Math.round(value).toLocaleString('fa-IR')+' تومان'+'\nزیان در حد ضرر: '+Math.round(loss).toLocaleString('fa-IR')+' تومان'+'\nسود در هدف: '+Math.round(profit).toLocaleString('fa-IR')+' تومان'+'\nنسبت سود به زیان: '+rr.toFixed(2);
- const save=document.createElement('button');save.type='button';save.textContent='ثبت در دفتر معاملات';save.style.marginTop='12px';save.onclick=saveTrade;out.appendChild(document.createElement('br'));out.appendChild(save);
+const $=id=>document.getElementById(id);
+const read=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
+let watch=read('ht_watch',[]);
+let journal=read('ht_journal',[]);
+let lastScore=null,lastCalc=null;
+
+document.querySelectorAll('.tab').forEach(b=>b.addEventListener('click',()=>{
+ document.querySelectorAll('.tab').forEach(x=>{x.classList.remove('active');x.classList.add('secondary')});
+ b.classList.add('active');b.classList.remove('secondary');
+ document.querySelectorAll('.panel').forEach(p=>p.classList.remove('active'));
+ $(b.dataset.tab).classList.add('active');
+}));
+function money(n){return Math.round(n||0).toLocaleString('en-US')+' تومان'}
+function saveSettings(){
+ ['capital','risk','maxRisk','openRisk'].forEach(id=>localStorage.setItem('ht_'+id,$(id).value));
+ $('settingsMsg').textContent='تنظیمات ذخیره شد.';
 }
-function getJournal(){try{return JSON.parse(localStorage.getItem('trades')||'[]')}catch(e){return []}}
-function saveTrade(){if(!lastTrade)return;const list=getJournal();list.unshift({...lastTrade,date:new Date().toLocaleDateString('fa-IR')});localStorage.setItem('trades',JSON.stringify(list));renderJournal();alert('معامله ثبت شد.');}
-function renderJournal(){const box=document.getElementById('journalList');box.innerHTML='';const list=getJournal();if(!list.length){box.textContent='هنوز معامله‌ای ثبت نشده است.';return;}list.forEach(t=>{const div=document.createElement('div');div.className='item';div.textContent=t.date+' | '+t.symbol+' | '+t.qty+' سهم | ورود '+t.entry+' | حد ضرر '+t.stop;box.appendChild(div);});}
-function clearJournal(){if(confirm('تمام سوابق معاملات پاک شود؟')){localStorage.removeItem('trades');renderJournal();}}
-function getWatch(){try{return JSON.parse(localStorage.getItem('watch')||'[]')}catch(e){return []}}
-function addWatch(){const s=document.getElementById('wSymbol').value.trim(),p=Number(document.getElementById('wPrice').value);if(!s||!p){alert('نماد و قیمت را وارد کن.');return;}const list=getWatch();list.unshift({s,p});localStorage.setItem('watch',JSON.stringify(list));renderWatch();document.getElementById('wSymbol').value='';document.getElementById('wPrice').value='';}
-function renderWatch(){const box=document.getElementById('watchList');box.innerHTML='';getWatch().forEach(x=>{const div=document.createElement('div');div.className='item';div.textContent=x.s+' — '+x.p.toLocaleString('fa-IR')+' ریال';box.appendChild(div);});}
-renderJournal();renderWatch();
+['capital','risk','maxRisk','openRisk'].forEach(id=>{const v=localStorage.getItem('ht_'+id);if(v!==null)$(id).value=v});
+function scoreSymbol(){
+ const symbol=$('sSymbol').value.trim().toUpperCase();
+ const change=+$('sChange').value,vol=+$('sVolume').value,avg=+$('sAvgVolume').value,power=+$('sPower').value,value=+$('sValue').value;
+ if(!symbol||!Number.isFinite(change)||!vol||!avg){$('scoreResult').innerHTML='<p class="bad">نماد، درصد تغییر، حجم امروز و میانگین حجم را وارد کن.</p>';return}
+ let score=0,notes=[];
+ if(change>0&&change<=4)score+=15;else if(change>4){score+=7;notes.push('رشد روزانه زیاد است؛ مراقب خرید هیجانی باش.')}else if(change<0)score-=8;
+ const vr=vol/avg;if(vr>=2){score+=25;notes.push('حجم بیش از دو برابر میانگین است.')}else if(vr>=1.2)score+=15;else score+=5;
+ if(power>=2)score+=20;else if(power>=1.2)score+=12;else if(power>0&&power<0.8)score-=10;
+ if(value>=20)score+=15;else if(value>=5)score+=8;
+ score+=+$('sTrend').value*15;score+=+$('sOrder').value*10;
+ score=Math.max(0,Math.min(100,score));
+ let label=score>=75?'قابل بررسی جدی':score>=55?'نیازمند بررسی بیشتر':'ضعیف یا پرریسک';
+ lastScore={symbol,score,change,vol,avg,power,value,label};
+ $('scoreResult').innerHTML=`<div class="statgrid"><div class="stat">امتیاز غربالگری<b>${score} از ۱۰۰</b></div><div class="stat">نتیجه<b>${label}</b></div><div class="stat">نسبت حجم به میانگین<b>${vr.toFixed(2)} برابر</b></div><div class="stat">قدرت خریدار<b>${power||'—'}</b></div></div><p class="hint">${notes.join(' ')||'بر اساس داده‌های واردشده امتیاز محاسبه شد.'}</p>`;
+}
+function clearScanner(){['sSymbol','sChange','sVolume','sAvgVolume','sPower','sValue'].forEach(id=>$(id).value='');$('sTrend').value='1';$('sOrder').value='1';$('scoreResult').innerHTML='';lastScore=null}
+function addScoredToWatch(){if(!lastScore){alert('ابتدا امتیاز نماد را محاسبه کن.');return}watch.unshift({symbol:lastScore.symbol,price:'',score:lastScore.score,date:new Date().toLocaleDateString('fa-IR')});saveWatch();renderWatch();alert('به دیده‌بان اضافه شد.')}
+function calculateTrade(){
+ const symbol=$('cSymbol').value.trim().toUpperCase(),entry=+$('entry').value,stop=+$('stop').value,target=+$('target').value,risk=+$('cRisk').value;
+ if(!symbol||entry<=0||stop<=0||target<=0||risk<=0||stop>=entry||target<=entry){$('calcResult').innerHTML='<p class="bad">نماد و قیمت‌ها را درست وارد کن؛ حد ضرر باید پایین‌تر از ورود و هدف بالاتر از ورود باشد.</p>';return}
+ const perShare=entry-stop,shares=Math.floor((risk*10)/perShare),valueToman=shares*entry/10,loss=shares*perShare/10,profit=shares*(target-entry)/10,rr=(target-entry)/perShare;
+ const maxOpen=+($('maxRisk').value)||600000,open=+($('openRisk').value)||0;
+ const allowed=Math.max(0,maxOpen-open);
+ lastCalc={symbol,entry,stop,target,risk,shares,valueToman,loss,profit,rr};
+ $('calcResult').innerHTML=`<div class="statgrid"><div class="stat">تعداد پیشنهادی<b>${shares.toLocaleString('en-US')} سهم</b></div><div class="stat">ارزش معامله<b>${money(valueToman)}</b></div><div class="stat">زیان در حد ضرر<b class="bad">${money(loss)}</b></div><div class="stat">سود در هدف<b class="good">${money(profit)}</b></div><div class="stat">نسبت سود به زیان<b>${rr.toFixed(2)}</b></div><div class="stat">ریسک مجاز باقی‌مانده<b>${money(allowed)}</b></div></div>${loss>allowed?'<p class="bad">هشدار: ریسک این معامله از ظرفیت ریسک باز باقی‌مانده بیشتر است.</p>':'<p class="good">حجم از سقف ریسک باز بیشتر نیست؛ ریسک معاملات دیگر را هم لحاظ کن.</p>'}<p class="hint">قیمت‌ها ریال و مبالغ تومان هستند؛ کارمزد و لغزش قیمت در محاسبه لحاظ نشده‌اند.</p>`;
+}
+function clearCalc(){['cSymbol','entry','stop','target'].forEach(id=>$(id).value='');$('cRisk').value=$('risk').value||200000;$('calcResult').innerHTML='';lastCalc=null}
+function registerTrade(){
+ if(!lastCalc){alert('ابتدا محاسبه را انجام بده.');return}
+ journal.unshift({...lastCalc,status:'باز',date:new Date().toLocaleDateString('fa-IR')});
+ localStorage.setItem('ht_journal',JSON.stringify(journal));renderJournal();alert('معامله در دفتر ثبت شد.');
+}
+function addWatch(){
+ const symbol=$('wSymbol').value.trim().toUpperCase();if(!symbol){alert('نماد را وارد کن.');return}
+ watch.unshift({symbol,price:$('wPrice').value||'',score:'',date:new Date().toLocaleDateString('fa-IR')});
+ $('wSymbol').value='';$('wPrice').value='';saveWatch();renderWatch();
+}
+function saveWatch(){localStorage.setItem('ht_watch',JSON.stringify(watch))}
+function renderWatch(){
+ if(!watch.length){$('watchList').innerHTML='<div class="empty">هنوز نمادی ثبت نشده است.</div>';return}
+ $('watchList').innerHTML='<div class="tablewrap"><table><thead><tr><th>نماد</th><th>قیمت (ریال)</th><th>امتیاز</th><th>تاریخ</th><th></th></tr></thead><tbody>'+watch.map((x,i)=>`<tr><td>${esc(x.symbol)}</td><td>${x.price||'—'}</td><td>${x.score||'—'}</td><td>${x.date||''}</td><td><button class="danger" onclick="removeWatch(${i})">حذف</button></td></tr>`).join('')+'</tbody></table></div>';
+}
+function removeWatch(i){watch.splice(i,1);saveWatch();renderWatch()}
+function renderJournal(){
+ if(!journal.length){$('journalList').innerHTML='<div class="empty">هنوز معامله‌ای ثبت نشده است.</div>';return}
+ $('journalList').innerHTML='<div class="tablewrap"><table><thead><tr><th>نماد</th><th>ورود</th><th>حد ضرر</th><th>هدف</th><th>تعداد</th><th>ریسک</th><th>وضعیت</th><th></th></tr></thead><tbody>'+journal.map((x,i)=>`<tr><td>${esc(x.symbol)}</td><td>${x.entry}</td><td>${x.stop}</td><td>${x.target}</td><td>${x.shares.toLocaleString('en-US')}</td><td>${money(x.loss)}</td><td>${x.status}</td><td><button class="secondary" onclick="closeTrade(${i})">بستن</button> <button class="danger" onclick="removeTrade(${i})">حذف</button></td></tr>`).join('')+'</tbody></table></div>';
+}
+function closeTrade(i){journal[i].status='بسته';localStorage.setItem('ht_journal',JSON.stringify(journal));renderJournal()}
+function removeTrade(i){if(confirm('این معامله حذف شود؟')){journal.splice(i,1);localStorage.setItem('ht_journal',JSON.stringify(journal));renderJournal()}}
+function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function csvDownload(name,rows){
+ const csv='\ufeff'+rows.map(r=>r.map(v=>'"'+String(v??'').replace(/"/g,'""')+'"').join(',')).join('\n');
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));a.download=name;a.click();URL.revokeObjectURL(a.href);
+}
+function exportWatch(){csvDownload('hamrah-watchlist.csv',[['نماد','قیمت','امتیاز','تاریخ'],...watch.map(x=>[x.symbol,x.price,x.score,x.date])])}
+function exportJournal(){csvDownload('hamrah-trades.csv',[['نماد','ورود','حدضرر','هدف','تعداد','ریسک','سودهدف','نسبت','وضعیت','تاریخ'],...journal.map(x=>[x.symbol,x.entry,x.stop,x.target,x.shares,x.loss,x.profit,x.rr,x.status,x.date])])}
+renderWatch();renderJournal();
 </script>
 </body>
 </html>
-Displaying index.html.
