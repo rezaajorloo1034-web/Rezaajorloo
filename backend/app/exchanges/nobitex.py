@@ -57,3 +57,54 @@ async def get_orderbook(symbol: str) -> dict[str, Any]:
         "updated_at": payload.get("lastUpdate"),
         "source": url,
     }
+
+
+async def get_all_orderbooks() -> dict[str, dict[str, Any]]:
+    """Fetch all public Nobitex order books in one read-only request."""
+    url = f"{BASE_URL}/v3/orderbook/all"
+    timeout = httpx.Timeout(15.0, connect=5.0)
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.get(url)
+            response.raise_for_status()
+            payload = response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        raise ExchangeDataError("دریافت فهرست دفتر سفارش‌های عمومی نوبیتکس ناموفق بود.") from exc
+
+    if not isinstance(payload, dict) or payload.get("status") != "ok":
+        raise ExchangeDataError("نوبیتکس پاسخ معتبر برای دفتر سفارش همه بازارها برنگرداند.")
+
+    books: dict[str, dict[str, Any]] = {}
+    for symbol, raw in payload.items():
+        if symbol == "status" or not isinstance(raw, dict):
+            continue
+
+        def parse_levels(name: str) -> list[dict[str, float]]:
+            parsed = []
+            for item in raw.get(name, []):
+                if not isinstance(item, list) or len(item) < 2:
+                    continue
+                try:
+                    parsed.append({"price": float(item[0]), "amount": float(item[1])})
+                except (TypeError, ValueError):
+                    continue
+            return parsed
+
+        divisor = 10.0 if symbol.upper().endswith("IRT") else 1.0
+        asks = parse_levels("asks")
+        bids = parse_levels("bids")
+        for level in asks + bids:
+            level["price"] /= divisor
+        books[symbol.upper()] = {
+            "exchange": "nobitex",
+            "symbol": symbol.upper(),
+            "currency_note": "قیمت بازارهای IRT به تومان تبدیل شده است؛ مقدار خام صرافی ریال است.",
+            "last_price": None,
+            "asks": asks[:20],
+            "bids": bids[:20],
+            "updated_at": raw.get("lastUpdate"),
+            "source": url,
+        }
+    if not books:
+        raise ExchangeDataError("در پاسخ نوبیتکس هیچ دفتر سفارش معتبری پیدا نشد.")
+    return books
