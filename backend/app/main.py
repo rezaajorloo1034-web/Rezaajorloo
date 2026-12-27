@@ -6,7 +6,7 @@ from .scanner import analyze_orderbook
 from .exchanges.nobitex import get_orderbook as get_nobitex_orderbook, get_all_orderbooks as get_all_nobitex_orderbooks, ExchangeDataError as NobitexDataError
 from .exchanges.ramzinex import get_pairs as get_ramzinex_pairs, get_orderbook as get_ramzinex_orderbook, ExchangeDataError as RamzinexDataError
 
-app = FastAPI(title="Hamrah-trader API", version="0.5.0",
+app = FastAPI(title="Hamrah-trader API", version="0.6.0",
               description="Read-only market scanner and paper-trading foundation. No live orders.")
 
 class SizingRequest(BaseModel):
