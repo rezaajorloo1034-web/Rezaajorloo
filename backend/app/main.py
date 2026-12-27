@@ -1,3 +1,6 @@
+import asyncio
+from datetime import datetime, timezone
+
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 from .config import settings
@@ -235,6 +238,106 @@ PAPER_ACCOUNT = {
     "next_trade_id": 1,
 }
 
+# Background paper monitor: checks public Nobitex best-bid prices while the service is running.
+PAPER_MONITOR_INTERVAL_SECONDS = 10
+PAPER_MONITOR_STATE = {
+    "enabled": True,
+    "interval_seconds": PAPER_MONITOR_INTERVAL_SECONDS,
+    "last_check_at": None,
+    "last_error": None,
+    "last_closed_trades": [],
+}
+PAPER_MONITOR_TASK = None
+
+
+def _close_paper_position(trade_id: str, exit_price: float, exit_reason: str):
+    trade = PAPER_ACCOUNT["positions"].get(trade_id)
+    if trade is None:
+        return None
+    proceeds = trade["quantity"] * exit_price
+    pnl = proceeds - trade["position_value_toman"]
+    closed = {
+        **trade,
+        "exit_price": exit_price,
+        "proceeds_toman": round(proceeds, 2),
+        "realized_pnl_toman": round(pnl, 2),
+        "exit_reason": exit_reason,
+        "status": "closed",
+    }
+    PAPER_ACCOUNT["cash_toman"] += proceeds
+    del PAPER_ACCOUNT["positions"][trade_id]
+    PAPER_ACCOUNT["journal"].append(closed)
+    return closed
+
+
+async def _paper_monitor_loop():
+    while True:
+        closed_this_cycle = []
+        try:
+            # Snapshot IDs; re-check each position after the network request.
+            for trade_id, snapshot in list(PAPER_ACCOUNT["positions"].items()):
+                try:
+                    book = await get_nobitex_orderbook(snapshot["symbol"])
+                except (NobitexDataError, ValueError):
+                    continue
+                bids = book.get("bids") or []
+                if not bids:
+                    continue
+                # A long position exits by selling, so use best bid (not last or mid).
+                executable_bid = float(bids[0]["price"])
+                reason = None
+                if executable_bid <= float(snapshot["stop"]):
+                    reason = "stop_loss"
+                elif executable_bid >= float(snapshot["target"]):
+                    reason = "take_profit"
+                if reason and trade_id in PAPER_ACCOUNT["positions"]:
+                    closed = _close_paper_position(trade_id, executable_bid, reason)
+                    if closed:
+                        closed_this_cycle.append({
+                            "trade_id": trade_id,
+                            "symbol": snapshot["symbol"],
+                            "exit_price": executable_bid,
+                            "exit_reason": reason,
+                            "realized_pnl_toman": closed["realized_pnl_toman"],
+                        })
+            PAPER_MONITOR_STATE["last_check_at"] = datetime.now(timezone.utc).isoformat()
+            PAPER_MONITOR_STATE["last_error"] = None
+            PAPER_MONITOR_STATE["last_closed_trades"] = closed_this_cycle
+        except Exception as exc:
+            # Keep the background task alive; expose a concise diagnostic.
+            PAPER_MONITOR_STATE["last_error"] = str(exc)[:300]
+        await asyncio.sleep(PAPER_MONITOR_INTERVAL_SECONDS)
+
+
+@app.on_event("startup")
+async def start_paper_monitor():
+    global PAPER_MONITOR_TASK
+    if PAPER_MONITOR_TASK is None or PAPER_MONITOR_TASK.done():
+        PAPER_MONITOR_TASK = asyncio.create_task(_paper_monitor_loop())
+
+
+@app.on_event("shutdown")
+async def stop_paper_monitor():
+    global PAPER_MONITOR_TASK
+    if PAPER_MONITOR_TASK is not None:
+        PAPER_MONITOR_TASK.cancel()
+        try:
+            await PAPER_MONITOR_TASK
+        except asyncio.CancelledError:
+            pass
+        PAPER_MONITOR_TASK = None
+
+
+@app.get("/paper/monitor/status")
+def paper_monitor_status():
+    return {
+        **PAPER_MONITOR_STATE,
+        "open_position_count": len(PAPER_ACCOUNT["positions"]),
+        "live_trading_enabled": False,
+        "note": "پایش فقط هنگام فعال بودن سرویس انجام می‌شود؛ قیمت خروج موقعیت خرید بر اساس بهترین سفارش خرید عمومی نوبیتکس است.",
+    }
+
+
 class PaperOpenRequest(BaseModel):
     symbol: str = Field(min_length=2, max_length=24)
     entry: float = Field(gt=0)
@@ -340,18 +443,7 @@ def paper_close(trade_id: str, request: PaperCloseRequest):
     trade = PAPER_ACCOUNT["positions"].get(trade_id)
     if trade is None:
         raise HTTPException(status_code=404, detail="معامله باز با این شناسه پیدا نشد.")
-    proceeds = trade["quantity"] * request.exit_price
-    pnl = proceeds - trade["position_value_toman"]
-    closed = {
-        **trade,
-        "exit_price": request.exit_price,
-        "proceeds_toman": round(proceeds, 2),
-        "realized_pnl_toman": round(pnl, 2),
-        "status": "closed",
-    }
-    PAPER_ACCOUNT["cash_toman"] += proceeds
-    del PAPER_ACCOUNT["positions"][trade_id]
-    PAPER_ACCOUNT["journal"].append(closed)
+    closed = _close_paper_position(trade_id, request.exit_price, "manual")
     return {
         "closed": True,
         "trade": closed,
