@@ -280,6 +280,16 @@ def paper_open(request: PaperOpenRequest):
         raise HTTPException(status_code=400, detail="برای موقعیت خرید، حد ضرر باید پایین‌تر از ورود باشد.")
     if request.target <= request.entry:
         raise HTTPException(status_code=400, detail="حد سود باید بالاتر از قیمت ورود باشد.")
+    # Prevent multiple simultaneous paper positions in the same symbol.
+    existing_position = next(
+        (p for p in PAPER_ACCOUNT["positions"].values() if p["symbol"] == symbol),
+        None,
+    )
+    if existing_position is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"برای نماد {symbol} یک معامله باز با شناسه {existing_position['trade_id']} وجود دارد؛ ابتدا آن را ببندید.",
+        )
     if len(PAPER_ACCOUNT["positions"]) >= settings.max_open_positions:
         raise HTTPException(status_code=400, detail="تعداد موقعیت‌های باز به سقف مجاز رسیده است.")
 
