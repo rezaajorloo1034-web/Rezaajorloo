@@ -1,5 +1,9 @@
 import asyncio
+import os
 from datetime import datetime, timezone
+
+import psycopg
+from psycopg.types.json import Jsonb
 
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -228,15 +232,132 @@ def exchanges_status():
         "live_trading_enabled": False,
     }
 
-# In-memory paper account. State resets when the service process restarts or redeploys.
+# Paper account: PostgreSQL persistence when DATABASE_URL is configured.
+# In-memory fallback remains available during initial setup, but it is not durable.
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 PAPER_STARTING_CAPITAL_TOMAN = 50_000_000.0
+LEGACY_PAPER_CASH_TOMAN = 50_461_427.84
+LEGACY_CLOSED_TRADE = {
+    "trade_id": "1",
+    "symbol": "BTCIRT",
+    "side": "long",
+    "entry": 14_000_000_000,
+    "stop": 13_800_000_000,
+    "target": 14_400_000_000,
+    "quantity": 0.001,
+    "position_value_toman": 14_000_000,
+    "planned_loss_toman": 200_000,
+    "status": "closed",
+    "exit_price": 14_461_427_841,
+    "proceeds_toman": 14_461_427.84,
+    "realized_pnl_toman": 461_427.84,
+    "exit_reason": "take_profit",
+}
 PAPER_ACCOUNT = {
     "starting_capital_toman": PAPER_STARTING_CAPITAL_TOMAN,
-    "cash_toman": PAPER_STARTING_CAPITAL_TOMAN,
+    "cash_toman": LEGACY_PAPER_CASH_TOMAN,
     "positions": {},
-    "journal": [],
-    "next_trade_id": 1,
+    "journal": [LEGACY_CLOSED_TRADE.copy()],
+    "next_trade_id": 2,
 }
+PAPER_STORAGE_MODE = "memory_fallback"
+
+
+def _db_connect():
+    if not DATABASE_URL:
+        return None
+    # Neon commonly provides postgres://; psycopg accepts postgresql://.
+    dsn = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+    return psycopg.connect(dsn, connect_timeout=10)
+
+
+def _persist_paper_account():
+    if not DATABASE_URL:
+        return
+    with _db_connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO paper_account (id, starting_capital_toman, cash_toman, next_trade_id)
+            VALUES (1, %s, %s, %s)
+            ON CONFLICT (id) DO UPDATE SET
+                starting_capital_toman = EXCLUDED.starting_capital_toman,
+                cash_toman = EXCLUDED.cash_toman,
+                next_trade_id = EXCLUDED.next_trade_id
+            """,
+            (
+                PAPER_ACCOUNT["starting_capital_toman"],
+                PAPER_ACCOUNT["cash_toman"],
+                PAPER_ACCOUNT["next_trade_id"],
+            ),
+        )
+        conn.execute("DELETE FROM paper_trades")
+        all_trades = list(PAPER_ACCOUNT["positions"].values()) + PAPER_ACCOUNT["journal"]
+        for trade in all_trades:
+            conn.execute(
+                "INSERT INTO paper_trades (trade_id, status, trade_data) VALUES (%s, %s, %s)",
+                (trade["trade_id"], trade["status"], Jsonb(trade)),
+            )
+
+
+def _initialize_paper_storage():
+    global PAPER_STORAGE_MODE
+    if not DATABASE_URL:
+        return
+    with _db_connect() as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS paper_account (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                starting_capital_toman DOUBLE PRECISION NOT NULL,
+                cash_toman DOUBLE PRECISION NOT NULL,
+                next_trade_id INTEGER NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS paper_trades (
+                trade_id TEXT PRIMARY KEY,
+                status TEXT NOT NULL,
+                trade_data JSONB NOT NULL
+            )
+            """
+        )
+        account = conn.execute(
+            "SELECT starting_capital_toman, cash_toman, next_trade_id FROM paper_account WHERE id = 1"
+        ).fetchone()
+        if account is None:
+            # One-time import of the verified legacy paper balance and closed test trade.
+            conn.execute(
+                """
+                INSERT INTO paper_account (id, starting_capital_toman, cash_toman, next_trade_id)
+                VALUES (1, %s, %s, 2)
+                """,
+                (PAPER_STARTING_CAPITAL_TOMAN, LEGACY_PAPER_CASH_TOMAN),
+            )
+            conn.execute(
+                "INSERT INTO paper_trades (trade_id, status, trade_data) VALUES (%s, %s, %s)",
+                ("1", "closed", Jsonb(LEGACY_CLOSED_TRADE)),
+            )
+        else:
+            PAPER_ACCOUNT["starting_capital_toman"] = float(account[0])
+            PAPER_ACCOUNT["cash_toman"] = float(account[1])
+            PAPER_ACCOUNT["next_trade_id"] = int(account[2])
+            PAPER_ACCOUNT["positions"] = {}
+            PAPER_ACCOUNT["journal"] = []
+            rows = conn.execute(
+                "SELECT trade_data FROM paper_trades ORDER BY trade_id"
+            ).fetchall()
+            for (trade,) in rows:
+                if trade.get("status") == "open":
+                    PAPER_ACCOUNT["positions"][str(trade["trade_id"])] = trade
+                else:
+                    PAPER_ACCOUNT["journal"].append(trade)
+    PAPER_STORAGE_MODE = "postgresql"
+
+
+def _storage_description():
+    return "postgresql_persistent" if DATABASE_URL else "in_memory_fallback_database_not_configured"
 
 # Background paper monitor: checks public Nobitex best-bid prices while the service is running.
 PAPER_MONITOR_INTERVAL_SECONDS = 10
@@ -267,6 +388,7 @@ def _close_paper_position(trade_id: str, exit_price: float, exit_reason: str):
     PAPER_ACCOUNT["cash_toman"] += proceeds
     del PAPER_ACCOUNT["positions"][trade_id]
     PAPER_ACCOUNT["journal"].append(closed)
+    _persist_paper_account()
     return closed
 
 
@@ -312,6 +434,7 @@ async def _paper_monitor_loop():
 @app.on_event("startup")
 async def start_paper_monitor():
     global PAPER_MONITOR_TASK
+    _initialize_paper_storage()
     if PAPER_MONITOR_TASK is None or PAPER_MONITOR_TASK.done():
         PAPER_MONITOR_TASK = asyncio.create_task(_paper_monitor_loop())
 
@@ -362,7 +485,7 @@ def paper_account():
         "open_risk_toman": round(open_risk, 2),
         "positions": positions,
         "live_trading_enabled": False,
-        "persistence": "in_memory_resets_on_restart_or_redeploy",
+        "persistence": _storage_description(),
     }
 
 @app.get("/paper/journal")
@@ -430,6 +553,7 @@ def paper_open(request: PaperOpenRequest):
     }
     PAPER_ACCOUNT["cash_toman"] -= position_value
     PAPER_ACCOUNT["positions"][trade_id] = trade
+    _persist_paper_account()
     return {
         "opened": True,
         "trade": trade,
