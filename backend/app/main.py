@@ -124,9 +124,9 @@ async def scan_nobitex_markets(
             item["bid_notional_top10"] = round(bid_depth, 2)
             item["ask_notional_top10"] = round(ask_depth, 2)
             item["min_side_notional_top10"] = round(min_depth, 2)
-            item["estimated_round_trip_fee_percent"] = round(round_trip_fee, 5)
+            item["estimated_round_trip_fee_percent"] = round(round_trip_fee, 10)
             item["slippage_buffer_percent"] = round(slippage_buffer_percent, 5)
-            item["estimated_total_cost_percent"] = round(estimated_cost, 5)
+            item["estimated_total_cost_percent"] = round(estimated_cost, 10)
             item["screening_candidate"] = (
                 item["spread_percent"] <= max_spread_percent
                 and min_depth >= min_side_notional
