@@ -224,3 +224,129 @@ def exchanges_status():
         "trading_mode": "paper",
         "live_trading_enabled": False,
     }
+
+# In-memory paper account. State resets when the service process restarts or redeploys.
+PAPER_STARTING_CAPITAL_TOMAN = 50_000_000.0
+PAPER_ACCOUNT = {
+    "starting_capital_toman": PAPER_STARTING_CAPITAL_TOMAN,
+    "cash_toman": PAPER_STARTING_CAPITAL_TOMAN,
+    "positions": {},
+    "journal": [],
+    "next_trade_id": 1,
+}
+
+class PaperOpenRequest(BaseModel):
+    symbol: str = Field(min_length=2, max_length=24)
+    entry: float = Field(gt=0)
+    stop: float = Field(gt=0)
+    target: float = Field(gt=0)
+
+class PaperCloseRequest(BaseModel):
+    exit_price: float = Field(gt=0)
+
+@app.get("/paper/account")
+def paper_account():
+    positions = list(PAPER_ACCOUNT["positions"].values())
+    invested = sum(p["position_value_toman"] for p in positions)
+    open_risk = sum(p["planned_loss_toman"] for p in positions)
+    return {
+        "mode": "paper",
+        "starting_capital_toman": PAPER_ACCOUNT["starting_capital_toman"],
+        "cash_toman": round(PAPER_ACCOUNT["cash_toman"], 2),
+        "invested_toman": round(invested, 2),
+        "equity_toman": round(PAPER_ACCOUNT["cash_toman"] + invested, 2),
+        "open_position_count": len(positions),
+        "open_risk_toman": round(open_risk, 2),
+        "positions": positions,
+        "live_trading_enabled": False,
+        "persistence": "in_memory_resets_on_restart_or_redeploy",
+    }
+
+@app.get("/paper/journal")
+def paper_journal():
+    return {
+        "mode": "paper",
+        "trades": PAPER_ACCOUNT["journal"],
+        "count": len(PAPER_ACCOUNT["journal"]),
+        "live_trading_enabled": False,
+    }
+
+@app.post("/paper/open")
+def paper_open(request: PaperOpenRequest):
+    symbol = request.symbol.strip().upper()
+    if not symbol.isalnum() or len(symbol) > 24:
+        raise HTTPException(status_code=400, detail="نماد نامعتبر است.")
+    if request.stop >= request.entry:
+        raise HTTPException(status_code=400, detail="برای موقعیت خرید، حد ضرر باید پایین‌تر از ورود باشد.")
+    if request.target <= request.entry:
+        raise HTTPException(status_code=400, detail="حد سود باید بالاتر از قیمت ورود باشد.")
+    if len(PAPER_ACCOUNT["positions"]) >= settings.max_open_positions:
+        raise HTTPException(status_code=400, detail="تعداد موقعیت‌های باز به سقف مجاز رسیده است.")
+
+    risk_per_unit = request.entry - request.stop
+    current_open_risk = sum(p["planned_loss_toman"] for p in PAPER_ACCOUNT["positions"].values())
+    risk_budget = min(
+        float(settings.max_risk_per_trade_toman),
+        max(0.0, float(settings.max_open_risk_toman) - current_open_risk),
+        PAPER_ACCOUNT["cash_toman"],
+    )
+    if risk_budget <= 0 or PAPER_ACCOUNT["cash_toman"] <= 0:
+        raise HTTPException(status_code=400, detail="بودجه ریسک یا موجودی نقدی کافی نیست.")
+
+    quantity_by_risk = risk_budget / risk_per_unit
+    quantity_by_cash = PAPER_ACCOUNT["cash_toman"] / request.entry
+    quantity = min(quantity_by_risk, quantity_by_cash)
+    position_value = quantity * request.entry
+    planned_loss = quantity * risk_per_unit
+    if quantity <= 0 or position_value <= 0:
+        raise HTTPException(status_code=400, detail="اندازه موقعیت قابل محاسبه نیست.")
+
+    trade_id = str(PAPER_ACCOUNT["next_trade_id"])
+    PAPER_ACCOUNT["next_trade_id"] += 1
+    trade = {
+        "trade_id": trade_id,
+        "symbol": symbol,
+        "side": "long",
+        "entry": request.entry,
+        "stop": request.stop,
+        "target": request.target,
+        "quantity": round(quantity, 10),
+        "position_value_toman": round(position_value, 2),
+        "planned_loss_toman": round(planned_loss, 2),
+        "status": "open",
+    }
+    PAPER_ACCOUNT["cash_toman"] -= position_value
+    PAPER_ACCOUNT["positions"][trade_id] = trade
+    return {
+        "opened": True,
+        "trade": trade,
+        "cash_remaining_toman": round(PAPER_ACCOUNT["cash_toman"], 2),
+        "message": "معامله فقط در حساب آزمایشی ثبت شد؛ هیچ سفارشی به صرافی ارسال نشده است.",
+        "live_trading_enabled": False,
+    }
+
+@app.post("/paper/close/{trade_id}")
+def paper_close(trade_id: str, request: PaperCloseRequest):
+    trade = PAPER_ACCOUNT["positions"].get(trade_id)
+    if trade is None:
+        raise HTTPException(status_code=404, detail="معامله باز با این شناسه پیدا نشد.")
+    proceeds = trade["quantity"] * request.exit_price
+    pnl = proceeds - trade["position_value_toman"]
+    closed = {
+        **trade,
+        "exit_price": request.exit_price,
+        "proceeds_toman": round(proceeds, 2),
+        "realized_pnl_toman": round(pnl, 2),
+        "status": "closed",
+    }
+    PAPER_ACCOUNT["cash_toman"] += proceeds
+    del PAPER_ACCOUNT["positions"][trade_id]
+    PAPER_ACCOUNT["journal"].append(closed)
+    return {
+        "closed": True,
+        "trade": closed,
+        "cash_toman": round(PAPER_ACCOUNT["cash_toman"], 2),
+        "message": "معامله در دفتر آزمایشی بسته شد؛ کارمزد و لغزش در این نسخه لحاظ نشده‌اند.",
+        "live_trading_enabled": False,
+    }
+
