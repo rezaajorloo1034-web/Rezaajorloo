@@ -6,7 +6,7 @@ from .scanner import analyze_orderbook
 from .exchanges.nobitex import get_orderbook as get_nobitex_orderbook, get_all_orderbooks as get_all_nobitex_orderbooks, ExchangeDataError as NobitexDataError
 from .exchanges.ramzinex import get_pairs as get_ramzinex_pairs, get_orderbook as get_ramzinex_orderbook, ExchangeDataError as RamzinexDataError
 
-app = FastAPI(title="Hamrah-trader API", version="0.6.0",
+app = FastAPI(title="Hamrah-trader API", version="0.7.0",
               description="Read-only market scanner and paper-trading foundation. No live orders.")
 
 class SizingRequest(BaseModel):
@@ -94,6 +94,8 @@ async def scan_nobitex_multiple(
 async def scan_nobitex_markets(
     quote: str = Query("IRT", description="ارز مظنه: IRT یا USDT"),
     limit: int = Query(20, ge=1, le=50, description="حداکثر تعداد نتایج رتبه‌بندی‌شده"),
+    max_spread_percent: float = Query(0.5, ge=0, le=10, description="حداکثر فاصله خریدوفروش به درصد"),
+    min_side_notional: float = Query(0, ge=0, description="حداقل عمق هر سمت در ۱۰ ردیف اول؛ IRT برحسب تومان و USDT برحسب تتر"),
 ):
     quote = quote.strip().upper()
     if quote not in {"IRT", "USDT"}:
@@ -114,26 +116,38 @@ async def scan_nobitex_markets(
             item["bid_notional_top10"] = round(bid_depth, 2)
             item["ask_notional_top10"] = round(ask_depth, 2)
             item["min_side_notional_top10"] = round(min(bid_depth, ask_depth), 2)
+            item["screening_candidate"] = (
+                item["spread_percent"] <= max_spread_percent
+                and item["min_side_notional_top10"] >= min_side_notional
+            )
         analyzed.append(item)
 
     observed = [item for item in analyzed if item.get("status") == "observed"]
-    observed.sort(key=lambda item: (
+    candidates = [item for item in observed if item.get("screening_candidate")]
+    candidates.sort(key=lambda item: (
         item.get("spread_percent", float("inf")),
         -item.get("min_side_notional_top10", 0),
     ))
-    ranked = observed[:limit]
+    ranked = candidates[:limit]
 
     return {
         "exchange": "nobitex",
         "quote_currency": quote,
         "available_market_count": len(selected),
         "observed_market_count": len(observed),
+        "candidate_count": len(candidates),
         "returned_count": len(ranked),
-        "ranking_method": "کمترین فاصله خریدوفروش؛ در فاصله برابر، عمق قابل معامله بیشتر در هر دو سمت اولویت دارد.",
+        "filters": {
+            "max_spread_percent": max_spread_percent,
+            "min_side_notional_top10": min_side_notional,
+            "depth_unit": "toman" if quote == "IRT" else "USDT",
+        },
+        "ranking_method": "ابتدا حذف بازارهای خارج از حد فاصله خریدوفروش یا عمق تعیین‌شده؛ سپس کمترین فاصله خریدوفروش و در فاصله برابر، عمق بیشتر در هر دو سمت.",
+        "fees_included": False,
         "results": ranked,
         "trading_mode": "paper",
         "live_trading_enabled": False,
-        "message": "این رتبه‌بندی صرفاً غربال اولیه دفتر سفارش است؛ سودآوری، کارمزد، لغزش قیمت یا سیگنال خریدوفروش را تضمین نمی‌کند.",
+        "message": "این خروجی فقط فهرست بررسی اولیه است. کارمزد، لغزش اجرای سفارش، حداقل حجم معامله و ریسک نوسان هنوز در رتبه‌بندی لحاظ نشده‌اند؛ هیچ سیگنال خریدوفروش یا تضمین سودی ارائه نمی‌شود.",
     }
 
 
