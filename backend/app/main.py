@@ -135,6 +135,8 @@ async def scan_nobitex_markets(
         analyzed.append(item)
 
     observed = [item for item in analyzed if item.get("status") == "observed"]
+    invalid_statuses = {"invalid_data", "crossed_or_invalid_book", "insufficient_data"}
+    invalid_books = [item for item in analyzed if item.get("status") in invalid_statuses]
     candidates = [item for item in observed if item.get("screening_candidate")]
     candidates.sort(key=lambda item: (
         item.get("estimated_total_cost_percent", float("inf")),
@@ -147,6 +149,17 @@ async def scan_nobitex_markets(
         "quote_currency": quote,
         "available_market_count": len(selected),
         "observed_market_count": len(observed),
+        "invalid_market_count": len(invalid_books),
+        "invalid_market_examples": [
+            {
+                "symbol": item.get("symbol"),
+                "status": item.get("status"),
+                "message": item.get("message"),
+                "best_bid": item.get("best_bid"),
+                "best_ask": item.get("best_ask"),
+            }
+            for item in invalid_books[:10]
+        ],
         "candidate_count": len(candidates),
         "returned_count": len(ranked),
         "filters": {
