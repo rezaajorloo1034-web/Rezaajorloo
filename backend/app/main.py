@@ -96,6 +96,9 @@ async def scan_nobitex_markets(
     limit: int = Query(20, ge=1, le=50, description="حداکثر تعداد نتایج رتبه‌بندی‌شده"),
     max_spread_percent: float = Query(0.5, ge=0, le=10, description="حداکثر فاصله خریدوفروش به درصد"),
     min_side_notional: float = Query(0, ge=0, description="حداقل عمق هر سمت در ۱۰ ردیف اول؛ IRT برحسب تومان و USDT برحسب تتر"),
+    fee_percent_per_side: float = Query(0, ge=0, le=5, description="کارمزد تخمینی هر سمت به درصد؛ نرخ واقعی حساب کاربر را وارد کنید"),
+    slippage_buffer_percent: float = Query(0, ge=0, le=10, description="حاشیه لغزش تخمینی رفت‌وبرگشت به درصد؛ مقدار فرضی کاربر"),
+    min_trade_notional: float = Query(0, ge=0, description="حداقل ارزش معامله موردنظر؛ IRT برحسب تومان و USDT برحسب تتر"),
 ):
     quote = quote.strip().upper()
     if quote not in {"IRT", "USDT"}:
@@ -108,24 +111,33 @@ async def scan_nobitex_markets(
 
     selected = [book for symbol, book in all_books.items() if symbol.endswith(quote)]
     analyzed = []
+    round_trip_fee = fee_percent_per_side * 2
     for book in selected:
         item = analyze_orderbook(book)
         if item.get("status") == "observed":
             bid_depth = sum(level["price"] * level["amount"] for level in book["bids"][:10])
             ask_depth = sum(level["price"] * level["amount"] for level in book["asks"][:10])
+            min_depth = min(bid_depth, ask_depth)
+            estimated_cost = (
+                item["spread_percent"] + round_trip_fee + slippage_buffer_percent
+            )
             item["bid_notional_top10"] = round(bid_depth, 2)
             item["ask_notional_top10"] = round(ask_depth, 2)
-            item["min_side_notional_top10"] = round(min(bid_depth, ask_depth), 2)
+            item["min_side_notional_top10"] = round(min_depth, 2)
+            item["estimated_round_trip_fee_percent"] = round(round_trip_fee, 5)
+            item["slippage_buffer_percent"] = round(slippage_buffer_percent, 5)
+            item["estimated_total_cost_percent"] = round(estimated_cost, 5)
             item["screening_candidate"] = (
                 item["spread_percent"] <= max_spread_percent
-                and item["min_side_notional_top10"] >= min_side_notional
+                and min_depth >= min_side_notional
+                and min_depth >= min_trade_notional
             )
         analyzed.append(item)
 
     observed = [item for item in analyzed if item.get("status") == "observed"]
     candidates = [item for item in observed if item.get("screening_candidate")]
     candidates.sort(key=lambda item: (
-        item.get("spread_percent", float("inf")),
+        item.get("estimated_total_cost_percent", float("inf")),
         -item.get("min_side_notional_top10", 0),
     ))
     ranked = candidates[:limit]
@@ -140,16 +152,21 @@ async def scan_nobitex_markets(
         "filters": {
             "max_spread_percent": max_spread_percent,
             "min_side_notional_top10": min_side_notional,
+            "min_trade_notional": min_trade_notional,
+            "fee_percent_per_side": fee_percent_per_side,
+            "estimated_round_trip_fee_percent": round(round_trip_fee, 5),
+            "slippage_buffer_percent": slippage_buffer_percent,
             "depth_unit": "toman" if quote == "IRT" else "USDT",
         },
-        "ranking_method": "ابتدا حذف بازارهای خارج از حد فاصله خریدوفروش یا عمق تعیین‌شده؛ سپس کمترین فاصله خریدوفروش و در فاصله برابر، عمق بیشتر در هر دو سمت.",
-        "fees_included": False,
+        "ranking_method": "ابتدا حذف بازارهای خارج از حد فاصله خریدوفروش یا عمق موردنیاز؛ سپس کمترین هزینه تخمینی رفت‌وبرگشت (فاصله دفتر سفارش + دو سمت کارمزد تخمینی + حاشیه لغزش واردشده) و در هزینه برابر، عمق بیشتر در هر دو سمت.",
+        "cost_estimates_are_user_inputs": True,
+        "fees_included": fee_percent_per_side > 0,
+        "slippage_estimated": slippage_buffer_percent > 0,
         "results": ranked,
         "trading_mode": "paper",
         "live_trading_enabled": False,
-        "message": "این خروجی فقط فهرست بررسی اولیه است. کارمزد، لغزش اجرای سفارش، حداقل حجم معامله و ریسک نوسان هنوز در رتبه‌بندی لحاظ نشده‌اند؛ هیچ سیگنال خریدوفروش یا تضمین سودی ارائه نمی‌شود.",
+        "message": "کارمزد و لغزش فقط برآوردهای قابل تنظیم کاربر هستند، نه نرخ تأییدشده حساب یا لغزش واقعی اجرا. عمق ۱۰ ردیف اول تضمین پرشدن سفارش نیست. حداقل ارزش معامله فقط با عمق نمایشی مقایسه می‌شود. این خروجی سیگنال خریدوفروش یا تضمین سود نیست.",
     }
-
 
 @app.get("/scan/nobitex/{symbol}")
 async def scan_nobitex(symbol: str):
