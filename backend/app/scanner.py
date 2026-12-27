@@ -79,7 +79,7 @@ def analyze_orderbook(book: dict[str, Any]) -> dict[str, Any]:
         "best_bid": best_bid,
         "best_ask": best_ask,
         "mid_price": mid,
-        "spread_percent": round(spread_pct, 5),
+        "spread_percent": round(spread_pct, 10),
         "bid_volume_top10": bid_volume,
         "ask_volume_top10": ask_volume,
         "orderbook_imbalance": round(imbalance, 5) if imbalance is not None else None,
