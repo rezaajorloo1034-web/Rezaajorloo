@@ -17,17 +17,10 @@ def analyze_orderbook(book: dict[str, Any]) -> dict[str, Any]:
         }
 
     try:
-        # Validate the visible top ten levels before calculating depth.
         top_bids = bids[:10]
         top_asks = asks[:10]
-        parsed_bids = [
-            (float(level["price"]), float(level["amount"]))
-            for level in top_bids
-        ]
-        parsed_asks = [
-            (float(level["price"]), float(level["amount"]))
-            for level in top_asks
-        ]
+        parsed_bids = [(float(level["price"]), float(level["amount"])) for level in top_bids]
+        parsed_asks = [(float(level["price"]), float(level["amount"])) for level in top_asks]
     except (KeyError, TypeError, ValueError, OverflowError):
         return {
             "exchange": book.get("exchange"),
@@ -38,10 +31,8 @@ def analyze_orderbook(book: dict[str, Any]) -> dict[str, Any]:
         }
 
     all_levels = parsed_bids + parsed_asks
-    if any(
-        not isfinite(price) or not isfinite(amount) or price <= 0 or amount <= 0
-        for price, amount in all_levels
-    ):
+    if any(not isfinite(price) or not isfinite(amount) or price <= 0 or amount <= 0
+           for price, amount in all_levels):
         return {
             "exchange": book.get("exchange"),
             "symbol": symbol,
@@ -52,8 +43,6 @@ def analyze_orderbook(book: dict[str, Any]) -> dict[str, Any]:
 
     best_bid = max(price for price, _ in parsed_bids)
     best_ask = min(price for price, _ in parsed_asks)
-
-    # A locked (equal) or crossed (bid above ask) book is not ranked.
     if best_bid >= best_ask:
         return {
             "exchange": book.get("exchange"),
@@ -67,10 +56,30 @@ def analyze_orderbook(book: dict[str, Any]) -> dict[str, Any]:
 
     bid_volume = sum(amount for _, amount in parsed_bids)
     ask_volume = sum(amount for _, amount in parsed_asks)
+    bid_notional = sum(price * amount for price, amount in parsed_bids)
+    ask_notional = sum(price * amount for price, amount in parsed_asks)
     mid = (best_bid + best_ask) / 2
     spread_pct = ((best_ask - best_bid) / mid) * 100
+
     total_volume = bid_volume + ask_volume
-    imbalance = ((bid_volume - ask_volume) / total_volume) if total_volume > 0 else None
+    volume_imbalance = ((bid_volume - ask_volume) / total_volume) if total_volume else None
+    total_notional = bid_notional + ask_notional
+    notional_imbalance = ((bid_notional - ask_notional) / total_notional) if total_notional else None
+
+    best_bid_amount = sum(amount for price, amount in parsed_bids if price == best_bid)
+    best_ask_amount = sum(amount for price, amount in parsed_asks if price == best_ask)
+    top_total = best_bid_amount + best_ask_amount
+    top_imbalance = ((best_bid_amount - best_ask_amount) / top_total) if top_total else None
+
+    if notional_imbalance is None or abs(notional_imbalance) < 0.15:
+        pressure = "balanced"
+        pressure_label = "تعادل نسبی سفارش‌ها"
+    elif notional_imbalance > 0:
+        pressure = "buy_side"
+        pressure_label = "غلبه حجم ریالی سفارش‌های خرید"
+    else:
+        pressure = "sell_side"
+        pressure_label = "غلبه حجم ریالی سفارش‌های فروش"
 
     return {
         "exchange": book.get("exchange"),
@@ -80,9 +89,17 @@ def analyze_orderbook(book: dict[str, Any]) -> dict[str, Any]:
         "best_ask": best_ask,
         "mid_price": mid,
         "spread_percent": round(spread_pct, 10),
+        "spread_basis_points": round(spread_pct * 100, 5),
         "bid_volume_top10": bid_volume,
         "ask_volume_top10": ask_volume,
-        "orderbook_imbalance": round(imbalance, 5) if imbalance is not None else None,
+        "bid_notional_top10": round(bid_notional, 2),
+        "ask_notional_top10": round(ask_notional, 2),
+        "min_side_notional_top10": round(min(bid_notional, ask_notional), 2),
+        "orderbook_imbalance": round(volume_imbalance, 5) if volume_imbalance is not None else None,
+        "notional_imbalance": round(notional_imbalance, 5) if notional_imbalance is not None else None,
+        "top_level_imbalance": round(top_imbalance, 5) if top_imbalance is not None else None,
+        "orderbook_pressure": pressure,
+        "orderbook_pressure_label": pressure_label,
         "trade_signal": None,
-        "message": "این فقط شاخص دفتر سفارش است؛ سیگنال خرید/فروش یا تضمین سود نیست.",
+        "message": "فشار دفتر سفارش فقط یک شاخص کوتاه‌مدت است؛ سیگنال خرید/فروش یا تضمین سود نیست و ممکن است سفارش‌ها لغو شوند.",
     }
