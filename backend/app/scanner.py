@@ -254,7 +254,7 @@ def analyze_candles(
         value for value in (risk_limited_quantity, cash_limited_quantity, exposure_limited_quantity)
         if value is not None
     ]
-    quantity = min(quantity_limits) if quantity_limits else None
+    quantity = min(quantity_limits) if quantity_limits and risk_limited_quantity is not None else None
     # Round down, never up, so displayed exposure and risk cannot exceed their caps.
     quantity = (int(quantity * 10_000_000_000) / 10_000_000_000) if quantity is not None else None
     position_value = quantity * entry_price if quantity is not None else None
