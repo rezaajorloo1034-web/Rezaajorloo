@@ -339,7 +339,8 @@ async def scan_nobitex_opportunities(
             and fifteen_min.get("setup") == "watch_long"
         )
         pressure = item.get("orderbook_pressure")
-        pressure_adjustment = 5 if pressure == "buy_side" else (-5 if pressure == "sell_side" else 0)
+        # A strong sell-side book is a hard confirmation conflict, not merely a small score deduction.
+        pressure_adjustment = 3 if pressure == "buy_side" else (-15 if pressure == "sell_side" else 0)
         cost_penalty = min(float(item.get("estimated_total_cost_percent") or 0) * 5, 10)
 
         if both_analyzed:
@@ -348,9 +349,12 @@ async def scan_nobitex_opportunities(
             item["opportunity_score"] = round(
                 max(0, min(100, raw_score + pressure_adjustment - cost_penalty)), 2
             )
-            if both_bullish:
+            if both_bullish and pressure == "sell_side":
+                item["classification"] = "orderbook_conflict_watch_only"
+                item["classification_label"] = "تأیید تکنیکال صعودی است اما فشار فروش دفتر سفارش مانع تأیید نهایی است"
+            elif both_bullish:
                 item["classification"] = "multi_timeframe_watch_long"
-                item["classification_label"] = "هم‌جهتی صعودی ۵ و ۱۵ دقیقه؛ فقط نامزد بررسی"
+                item["classification_label"] = "هم‌جهتی صعودی ۵ و ۱۵ دقیقه و نبود فشار فروش؛ فقط نامزد بررسی"
             elif five_min.get("setup") == "watch_long" or fifteen_min.get("setup") == "watch_long":
                 item["classification"] = "timeframe_conflict_watch_only"
                 item["classification_label"] = "ناهم‌جهتی تایم‌فریم‌ها؛ فقط زیرنظر"
@@ -415,7 +419,7 @@ async def scan_nobitex_opportunities(
             "max_position_exposure_percent": max_position_exposure_percent,
             "entry_price_basis": "best_ask",
         },
-        "ranking_method": "غربال دفتر سفارش؛ سپس میانگین امتیاز تکنیکال ۵ و ۱۵ دقیقه با تعدیل محدود فشار دفتر و هزینه تخمینی. نامزد صعودی فقط در صورت تأیید هر دو تایم‌فریم برچسب می‌گیرد.",
+        "ranking_method": "غربال دفتر سفارش؛ سپس میانگین امتیاز تکنیکال ۵ و ۱۵ دقیقه با جریمه قوی فشار فروش و هزینه تخمینی. فشار فروش مانع تأیید نامزد صعودی است؛ نامزدها فقط برای بررسی‌اند.",
         "results": ranked,
         "trading_mode": "paper",
         "live_trading_enabled": False,
