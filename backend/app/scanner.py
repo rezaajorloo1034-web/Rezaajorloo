@@ -221,6 +221,17 @@ def analyze_candles(
             "message": "حجم کندل آخر یا میانگین حجم ۲۰ کندل قبلی صفر است؛ داده برای تأیید ورود کافی نیست.",
             "data_quality_flags": ["zero_latest_or_baseline_volume"],
         }
+    # Extreme ratios are more likely to reflect a near-zero baseline or a bad
+    # exchange candle than a reliable momentum signal. Keep them out of scoring.
+    if volume_ratio is not None and volume_ratio > 20:
+        return {
+            "status": "insufficient_data",
+            "candle_count": len(candles),
+            "trade_signal": None,
+            "volume_ratio_vs_20": round(volume_ratio, 4),
+            "message": "نسبت حجم کندل آخر به میانگین ۲۰ کندل قبلی بیش از ۲۰ برابر است؛ احتمال داده پرت وجود دارد و این تایم‌فریم از تأیید کنار گذاشته شد.",
+            "data_quality_flags": ["extreme_volume_ratio"],
+        }
 
     bullish_trend = last_close > ema20 > ema50
     score = 0
@@ -383,6 +394,35 @@ def analyze_candles(
         "message": "حجم نظری با بهترین قیمت فروش دفتر سفارش، سقف مواجهه سرمایه و برآورد کارمزد و لغزش محاسبه شده است؛ این مقادیر تضمین اجرای واقعی یا سقف زیان قطعی نیستند. هیچ سفارش واقعی ارسال نمی‌شود.",
     }
 
+
+
+def check_entry_price_alignment(
+    last_close: float,
+    atr: float,
+    best_ask: float,
+    minimum_tolerance_percent: float = 0.75,
+    maximum_tolerance_percent: float = 1.5,
+    atr_tolerance_multiplier: float = 0.5,
+) -> dict[str, Any]:
+    """Reject candidate scoring when the live ask is too far from the latest candle close."""
+    values = (last_close, atr, best_ask)
+    if any(not isfinite(float(value)) or float(value) <= 0 for value in values):
+        return {"is_aligned": False, "status": "invalid_price_reference"}
+    deviation_percent = abs(float(best_ask) - float(last_close)) / float(last_close) * 100.0
+    atr_percent = float(atr) / float(last_close) * 100.0
+    tolerance_percent = min(
+        maximum_tolerance_percent,
+        max(minimum_tolerance_percent, atr_percent * atr_tolerance_multiplier),
+    )
+    return {
+        "is_aligned": deviation_percent <= tolerance_percent,
+        "status": "aligned" if deviation_percent <= tolerance_percent else "price_divergence",
+        "last_close": round(float(last_close), 8),
+        "best_ask": round(float(best_ask), 8),
+        "deviation_percent": round(deviation_percent, 5),
+        "atr_percent": round(atr_percent, 5),
+        "allowed_deviation_percent": round(tolerance_percent, 5),
+    }
 
 
 def score_opportunity(
