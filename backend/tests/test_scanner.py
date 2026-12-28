@@ -51,6 +51,17 @@ def test_analyze_orderbook_rejects_zero_volume_levels():
 from app.scanner import analyze_candles
 
 
+def test_timeframe_snapshot_freshness_uses_separate_limits():
+    from app.main import _timeframe_snapshot_freshness
+
+    now = 1_800_000_000
+    assert _timeframe_snapshot_freshness("5", now, now - 600)["is_fresh"] is True
+    assert _timeframe_snapshot_freshness("5", now, now - 601)["is_fresh"] is False
+    assert _timeframe_snapshot_freshness("15", now, now - 900)["is_fresh"] is True
+    assert _timeframe_snapshot_freshness("15", now, now - 901)["is_fresh"] is False
+    assert _timeframe_snapshot_freshness("5", now, now + 1)["is_fresh"] is False
+
+
 def test_analyze_candles_requires_enough_history():
     result = analyze_candles([{"time": i, "open": 10, "high": 11, "low": 9, "close": 10, "volume": 1} for i in range(20)])
     assert result["status"] == "insufficient_history"
