@@ -197,7 +197,7 @@ async def scan_nobitex_opportunities(
     countback: int = Query(120, ge=55, le=300, description="تعداد کندل‌های درخواستی برای هر تایم‌فریم"),
     max_spread_percent: float = Query(0.5, ge=0, le=10),
     min_side_notional: float = Query(0, ge=0),
-    fee_percent_per_side: float = Query(0.2, ge=0.01, le=5, description="برآورد محافظه‌کارانه کارمزد هر سمت؛ نرخ واقعی حساب را جایگزین کنید"),
+    fee_percent_per_side: float = Query(0.25, ge=0.01, le=5, description="برآورد محافظه‌کارانه کارمزد هر سمت؛ نرخ واقعی حساب را جایگزین کنید"),
     slippage_buffer_percent: float = Query(0.1, ge=0.01, le=10, description="حاشیه لغزش تخمینی رفت‌وبرگشت؛ صفر مجاز نیست"),
 ):
     """Read-only opportunity screening with 5m/15m confirmation; never emits orders."""
