@@ -2,13 +2,14 @@ import asyncio
 import os
 import math
 import threading
+import hmac
 from datetime import datetime, timezone
 from typing import Any
 
 import psycopg
 from psycopg.types.json import Jsonb
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Header, Depends
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from .config import settings
@@ -42,6 +43,23 @@ PAPER_RISK_SAFETY_FACTOR = 0.90
 PAPER_MAX_POSITION_EXPOSURE_PERCENT = 25.0
 PAPER_FEE_PERCENT_PER_SIDE = 0.25
 PAPER_SLIPPAGE_BUFFER_PERCENT_ROUND_TRIP = 0.10
+PAPER_API_TOKEN = os.getenv("PAPER_API_TOKEN", "").strip()
+
+
+def require_paper_api_token(authorization: str | None = Header(default=None)):
+    if not PAPER_API_TOKEN:
+        raise HTTPException(
+            status_code=503,
+            detail="برای فعال‌کردن عملیات تغییردهنده حساب آزمایشی، PAPER_API_TOKEN باید در محیط سرویس تنظیم شود.",
+        )
+    scheme, separator, supplied_token = (authorization or "").partition(" ")
+    if (
+        not separator
+        or scheme.lower() != "bearer"
+        or not hmac.compare_digest(supplied_token, PAPER_API_TOKEN)
+    ):
+        raise HTTPException(status_code=401, detail="توکن دسترسی حساب آزمایشی معتبر نیست.")
+
 
 
 def _record_orderbook_pressure(symbol: str, pressure: str, observed_at: int) -> dict[str, Any]:
@@ -963,6 +981,16 @@ async def stop_paper_monitor():
         PAPER_MONITOR_TASK = None
 
 
+@app.get("/paper/security/status")
+def paper_security_status():
+    return {
+        "paper_mutations_enabled": bool(PAPER_API_TOKEN),
+        "authentication": "bearer_token_required",
+        "live_trading_enabled": False,
+        "message": "اگر PAPER_API_TOKEN تنظیم نشده باشد، باز و بسته کردن معامله آزمایشی مسدود است.",
+    }
+
+
 @app.get("/paper/monitor/status")
 def paper_monitor_status():
     return {
@@ -1015,7 +1043,7 @@ def paper_journal():
         "live_trading_enabled": False,
     }
 
-@app.post("/paper/open")
+@app.post("/paper/open", dependencies=[Depends(require_paper_api_token)])
 def paper_open(request: PaperOpenRequest):
     with PAPER_ACCOUNT_LOCK:
         return _paper_open_locked(request)
@@ -1113,7 +1141,7 @@ def _paper_open_locked(request: PaperOpenRequest):
         "live_trading_enabled": False,
     }
 
-@app.post("/paper/close/{trade_id}")
+@app.post("/paper/close/{trade_id}", dependencies=[Depends(require_paper_api_token)])
 def paper_close(trade_id: str, request: PaperCloseRequest):
     with PAPER_ACCOUNT_LOCK:
         return _paper_close_locked(trade_id, request)
