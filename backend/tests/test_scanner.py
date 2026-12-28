@@ -105,6 +105,26 @@ def _bullish_candles_for_sizing_test():
     return candles
 
 
+
+def test_analyze_candles_rejects_long_setup_when_stop_is_not_below_entry():
+    candles = _bullish_candles_for_sizing_test()
+    result = analyze_candles(candles, entry_price_override=100.0)
+
+    assert result["status"] == "invalid_data"
+    assert result["trade_signal"] is None
+    assert "invalid_long_price_order" in result["data_quality_flags"]
+    assert "theoretical_quantity" not in result
+
+
+def test_analyze_candles_rejects_non_finite_entry_reference():
+    candles = _bullish_candles_for_sizing_test()
+    result = analyze_candles(candles, entry_price_override=float("inf"))
+
+    assert result["status"] == "invalid_data"
+    assert result["trade_signal"] is None
+    assert "invalid_entry_reference" in result["data_quality_flags"]
+
+
 def test_analyze_candles_caps_position_value_by_available_paper_cash():
     result = analyze_candles(
         _bullish_candles_for_sizing_test(),
