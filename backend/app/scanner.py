@@ -130,7 +130,12 @@ def _rsi(values: list[float], period: int = 14) -> float | None:
     return 100.0 - (100.0 / (1.0 + relative_strength))
 
 
-def analyze_candles(candles: list[dict[str, Any]], risk_budget_toman: float = 200_000.0) -> dict[str, Any]:
+def analyze_candles(
+    candles: list[dict[str, Any]],
+    risk_budget_toman: float = 200_000.0,
+    available_cash_toman: float | None = None,
+    available_risk_budget_toman: float | None = None,
+) -> dict[str, Any]:
     """Technical snapshot from chronological OHLCV candles; never emits an execution order."""
     if len(candles) < 55:
         return {
@@ -207,8 +212,35 @@ def analyze_candles(candles: list[dict[str, Any]], risk_budget_toman: float = 20
     setup = "watch_long" if bullish_trend and rsi14 is not None and 50 <= rsi14 <= 70 and score >= 60 else "no_setup"
     stop = last_close - (1.5 * atr14) if atr14 is not None else None
     target = last_close + (3.0 * atr14) if atr14 is not None else None
-    quantity = (risk_budget_toman / (last_close - stop)) if stop is not None and stop > 0 and last_close > stop else None
+    risk_per_unit = (last_close - stop) if stop is not None and stop > 0 and last_close > stop else None
+    effective_risk_budget = (
+        min(risk_budget_toman, max(0.0, available_risk_budget_toman))
+        if available_risk_budget_toman is not None
+        else risk_budget_toman
+    )
+    risk_limited_quantity = (
+        effective_risk_budget / risk_per_unit
+        if risk_per_unit is not None and risk_per_unit > 0 and effective_risk_budget > 0
+        else None
+    )
+    cash_limited_quantity = (
+        max(0.0, available_cash_toman) / last_close
+        if available_cash_toman is not None and last_close > 0
+        else None
+    )
+    quantity = risk_limited_quantity
+    if cash_limited_quantity is not None:
+        quantity = min(quantity, cash_limited_quantity) if quantity is not None else None
+    # Round down, never up, so the displayed position cannot exceed available cash.
+    quantity = (int(quantity * 10_000_000_000) / 10_000_000_000) if quantity is not None else None
     position_value = quantity * last_close if quantity is not None else None
+    planned_loss = quantity * risk_per_unit if quantity is not None and risk_per_unit is not None else None
+    cash_limited = (
+        quantity is not None
+        and risk_limited_quantity is not None
+        and cash_limited_quantity is not None
+        and cash_limited_quantity < risk_limited_quantity
+    )
 
     return {
         "status": "analyzed",
@@ -226,9 +258,20 @@ def analyze_candles(candles: list[dict[str, Any]], risk_budget_toman: float = 20
         "entry_reference": last_close if setup == "watch_long" else None,
         "suggested_stop_reference": round(stop, 8) if setup == "watch_long" and stop is not None else None,
         "suggested_target_reference": round(target, 8) if setup == "watch_long" and target is not None else None,
-        "risk_budget_toman": risk_budget_toman,
+        "risk_budget_toman": round(effective_risk_budget, 2),
+        "available_cash_toman": round(available_cash_toman, 2) if available_cash_toman is not None else None,
+        "risk_limited_quantity": round(risk_limited_quantity, 10) if setup == "watch_long" and risk_limited_quantity is not None else None,
+        "cash_limited_quantity": round(cash_limited_quantity, 10) if setup == "watch_long" and cash_limited_quantity is not None else None,
+        "cash_limited": cash_limited if setup == "watch_long" else False,
         "theoretical_quantity": round(quantity, 10) if setup == "watch_long" and quantity is not None else None,
         "theoretical_position_value_toman": round(position_value, 2) if setup == "watch_long" and position_value is not None else None,
+        "theoretical_planned_loss_toman": round(planned_loss, 2) if setup == "watch_long" and planned_loss is not None else None,
+        "position_sizing_status": (
+            "no_available_cash_or_risk_budget" if setup == "watch_long" and (quantity is None or quantity <= 0)
+            else "cash_limited" if setup == "watch_long" and cash_limited
+            else "risk_limited" if setup == "watch_long" and quantity is not None
+            else "not_applicable"
+        ),
         "reasons": reasons,
         "trade_signal": None,
         "message": "این تحلیل تکنیکال صرفاً فیلتر اولیه است. قیمت ورود مرجع از کندل است، نه قیمت اجرای سفارش؛ پیش از هر تصمیم باید دفتر سفارش، کارمزد، لغزش و حداقل حجم معامله بررسی شود. هیچ سفارش واقعی ارسال نمی‌شود.",
