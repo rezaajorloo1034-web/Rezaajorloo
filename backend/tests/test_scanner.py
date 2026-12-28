@@ -1,7 +1,7 @@
 from app.scanner import analyze_orderbook
 
 
-def test_analyze_orderbook_calculates_spread_and_imbalance():
+def test_analyze_orderbook_calculates_spread_volume_and_notional_pressure():
     result = analyze_orderbook({
         "exchange": "test",
         "symbol": "BTCIRT",
@@ -14,9 +14,12 @@ def test_analyze_orderbook_calculates_spread_and_imbalance():
     assert result["best_ask"] == 101
     assert result["mid_price"] == 100
     assert result["spread_percent"] == 2
+    assert result["spread_basis_points"] == 200
     assert result["bid_volume_top10"] == 4
     assert result["ask_volume_top10"] == 2
     assert result["orderbook_imbalance"] == round(1 / 3, 5)
+    assert result["notional_imbalance"] > 0
+    assert result["orderbook_pressure"] == "buy_side"
     assert result["trade_signal"] is None
 
 
