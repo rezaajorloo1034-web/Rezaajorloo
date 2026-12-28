@@ -197,8 +197,8 @@ async def scan_nobitex_opportunities(
     countback: int = Query(120, ge=55, le=300, description="تعداد کندل‌های درخواستی برای هر تایم‌فریم"),
     max_spread_percent: float = Query(0.5, ge=0, le=10),
     min_side_notional: float = Query(0, ge=0),
-    fee_percent_per_side: float = Query(0, ge=0, le=5),
-    slippage_buffer_percent: float = Query(0, ge=0, le=10),
+    fee_percent_per_side: float = Query(0.2, ge=0.01, le=5, description="برآورد محافظه‌کارانه کارمزد هر سمت؛ نرخ واقعی حساب را جایگزین کنید"),
+    slippage_buffer_percent: float = Query(0.1, ge=0.01, le=10, description="حاشیه لغزش تخمینی رفت‌وبرگشت؛ صفر مجاز نیست"),
 ):
     """Read-only opportunity screening with 5m/15m confirmation; never emits orders."""
     quote = quote.strip().upper()
@@ -241,6 +241,8 @@ async def scan_nobitex_opportunities(
     open_positions = list(PAPER_ACCOUNT["positions"].values())
     current_open_risk = sum(float(p.get("planned_loss_toman", 0.0)) for p in open_positions)
     cash_available = max(0.0, float(PAPER_ACCOUNT["cash_toman"]))
+    max_position_exposure_percent = 25.0
+    max_position_value_toman = cash_available * (max_position_exposure_percent / 100.0)
     remaining_open_risk = max(0.0, float(settings.max_open_risk_toman) - current_open_risk)
     available_risk_budget = min(float(settings.max_risk_per_trade_toman), remaining_open_risk)
     open_slots_remaining = max(0, int(settings.max_open_positions) - len(open_positions))
@@ -264,7 +266,7 @@ async def scan_nobitex_opportunities(
             raise ValueError("آخرین کندل بسته‌شده بیش از سه بازه زمانی قدیمی است.")
         return closed, latest_close_time
 
-    async def inspect_timeframe(symbol: str, resolution: str, candidate_cash: float):
+    async def inspect_timeframe(symbol: str, resolution: str, candidate_cash: float, best_ask: float):
         try:
             candles, latest_close_time = await fetch_closed_history(symbol, resolution)
             analysis = analyze_candles(
@@ -272,6 +274,10 @@ async def scan_nobitex_opportunities(
                 settings.max_risk_per_trade_toman,
                 available_cash_toman=candidate_cash,
                 available_risk_budget_toman=available_risk_budget,
+                entry_price_override=best_ask,
+                max_position_value_toman=candidate_cash * (max_position_exposure_percent / 100.0),
+                fee_percent_per_side=fee_percent_per_side,
+                slippage_buffer_percent=slippage_buffer_percent,
             )
             analysis["latest_closed_candle_time"] = latest_close_time
             analysis["resolution"] = resolution
@@ -296,15 +302,21 @@ async def scan_nobitex_opportunities(
         item["position_sizing_context"] = {
             "cash_available_toman": round(cash_available, 2),
             "available_risk_budget_toman": round(available_risk_budget, 2),
+            "max_position_exposure_percent": max_position_exposure_percent,
+            "max_position_value_toman": round(max_position_value_toman, 2),
+            "fee_percent_per_side": fee_percent_per_side,
+            "slippage_buffer_percent_round_trip": slippage_buffer_percent,
+            "entry_price_basis": "best_ask",
             "open_position_count": len(open_positions),
             "open_position_slots_remaining": open_slots_remaining,
             "symbol_already_open": symbol_already_open,
             "sizing_blocked_reason": sizing_blocked_reason,
             "note": "هر نماد یک گزینه مستقل است؛ حجم همه نتایج را نمی‌توان هم‌زمان با کل موجودی اجرا کرد.",
         }
+        best_ask = float(item["best_ask"])
         five_min, fifteen_min = await asyncio.gather(
-            inspect_timeframe(symbol, "5", candidate_cash),
-            inspect_timeframe(symbol, "15", candidate_cash),
+            inspect_timeframe(symbol, "5", candidate_cash, best_ask),
+            inspect_timeframe(symbol, "15", candidate_cash, best_ask),
         )
         item["technical_analysis"] = {"5m": five_min, "15m": fifteen_min}
         both_analyzed = (
@@ -375,6 +387,11 @@ async def scan_nobitex_opportunities(
             "current_open_risk_toman": round(current_open_risk, 2),
             "remaining_open_risk_budget_toman": round(remaining_open_risk, 2),
             "per_trade_risk_budget_available_toman": round(available_risk_budget, 2),
+            "max_position_exposure_percent": max_position_exposure_percent,
+            "max_position_value_toman": round(max_position_value_toman, 2),
+            "entry_price_basis": "best_ask",
+            "fee_percent_per_side": fee_percent_per_side,
+            "slippage_buffer_percent_round_trip": slippage_buffer_percent,
             "open_position_count": len(open_positions),
             "open_position_slots_remaining": open_slots_remaining,
             "sizing_basis": "هر نتیجه به‌صورت یک فرصت مستقل و با ظرفیت فعلی حساب محاسبه شده است؛ نتایج قابل جمع‌کردن نیستند.",
@@ -384,13 +401,15 @@ async def scan_nobitex_opportunities(
             "min_side_notional_top10": min_side_notional,
             "fee_percent_per_side": fee_percent_per_side,
             "estimated_round_trip_fee_percent": round(round_trip_fee, 5),
-            "slippage_buffer_percent": slippage_buffer_percent,
+            "slippage_buffer_percent_round_trip": slippage_buffer_percent,
+            "max_position_exposure_percent": max_position_exposure_percent,
+            "entry_price_basis": "best_ask",
         },
         "ranking_method": "غربال دفتر سفارش؛ سپس میانگین امتیاز تکنیکال ۵ و ۱۵ دقیقه با تعدیل محدود فشار دفتر و هزینه تخمینی. نامزد صعودی فقط در صورت تأیید هر دو تایم‌فریم برچسب می‌گیرد.",
         "results": ranked,
         "trading_mode": "paper",
         "live_trading_enabled": False,
-        "message": "کندل باز حذف می‌شود و داده قدیمی یا ناکافی تأیید نمی‌گیرد. هم‌جهتی دو تایم‌فریم فقط نامزد بررسی است، نه سیگنال یا توصیه معامله. کارمزد و لغزش ورودی تخمینی‌اند؛ هیچ سفارش واقعی ارسال نمی‌شود.",
+        "message": "کندل باز حذف می‌شود؛ حجم با best_ask، سقف ۲۵ درصدی ارزش هر موقعیت و برآورد کارمزد و لغزش محاسبه می‌شود. هم‌جهتی دو تایم‌فریم فقط نامزد بررسی است، نه سیگنال یا توصیه معامله. هیچ سفارش واقعی ارسال نمی‌شود.",
     }
 
 
