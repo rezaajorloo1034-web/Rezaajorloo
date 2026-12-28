@@ -118,12 +118,13 @@ def _compact_opportunity_result(item: dict[str, Any]) -> dict[str, Any]:
         compact_timeframes[key] = {
             field: frame.get(field)
             for field in (
-                "status", "last_close", "rsi14", "ema20", "ema50",
-                "volume_ratio_vs_20", "technical_score", "setup",
+                "status", "candle_count", "last_close", "rsi14", "ema20", "ema50",
+                "atr14", "volume_ratio_vs_20", "technical_score", "setup",
                 "entry_reference", "suggested_stop_reference",
                 "suggested_target_reference", "theoretical_quantity",
                 "theoretical_position_value_toman", "theoretical_planned_loss_toman",
-                "snapshot_age_seconds", "message",
+                "latest_closed_candle_time", "snapshot_age_seconds",
+                "max_snapshot_age_seconds", "resolution", "data_quality_flags", "message",
             )
             if field in frame
         }
