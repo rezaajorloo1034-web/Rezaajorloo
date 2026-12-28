@@ -6,6 +6,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from .config import settings
 from .risk import size_position
@@ -13,8 +14,17 @@ from .scanner import analyze_orderbook, analyze_candles
 from .exchanges.nobitex import get_orderbook as get_nobitex_orderbook, get_all_orderbooks as get_all_nobitex_orderbooks, get_ohlc_history as get_nobitex_ohlc_history, ExchangeDataError as NobitexDataError
 from .exchanges.ramzinex import get_pairs as get_ramzinex_pairs, get_orderbook as get_ramzinex_orderbook, ExchangeDataError as RamzinexDataError
 
-app = FastAPI(title="Hamrah-trader API", version="0.7.0",
-              description="Read-only market scanner and paper-trading foundation. No live orders.")
+class UTF8JSONResponse(JSONResponse):
+    """JSON response with an explicit UTF-8 charset for clients that mis-detect JSON encoding."""
+    media_type = "application/json; charset=utf-8"
+
+
+app = FastAPI(
+    title="Hamrah-trader API",
+    version="0.7.0",
+    description="Read-only market scanner and paper-trading foundation. No live orders.",
+    default_response_class=UTF8JSONResponse,
+)
 
 class SizingRequest(BaseModel):
     entry: float = Field(gt=0)
