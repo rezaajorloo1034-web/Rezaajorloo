@@ -201,6 +201,18 @@ def analyze_candles(
     recent_volumes = volumes[-21:-1]
     average_volume = sum(recent_volumes) / len(recent_volumes) if recent_volumes else 0.0
     volume_ratio = (volumes[-1] / average_volume) if average_volume > 0 else None
+    nonzero_recent_count = sum(1 for volume in recent_volumes if volume > 0)
+    last_nonzero_candle_age = next(
+        (age for age, volume in enumerate(reversed(volumes)) if volume > 0),
+        None,
+    )
+    volume_diagnostics = {
+        "latest_candle_volume": round(volumes[-1], 12),
+        "previous_20_average_volume": round(average_volume, 12),
+        "previous_20_nonzero_candle_count": nonzero_recent_count,
+        "previous_20_zero_candle_count": len(recent_volumes) - nonzero_recent_count,
+        "last_nonzero_candle_age": last_nonzero_candle_age,
+    }
 
     # A technically calculated result is not necessarily safe to score.
     # Reject flat/no-range candles (no usable ATR) and a zero-volume latest
@@ -213,13 +225,27 @@ def analyze_candles(
             "message": "دامنه نوسان معتبر نیست (ATR صفر یا ناموجود)؛ این نماد از امتیازدهی و تأیید ورود کنار گذاشته شد.",
             "data_quality_flags": ["non_positive_atr"],
         }
-    if volumes[-1] <= 0 or average_volume <= 0:
+    latest_volume_is_zero = volumes[-1] <= 0
+    baseline_volume_is_zero = average_volume <= 0
+    if latest_volume_is_zero or baseline_volume_is_zero:
+        flags = ["zero_latest_or_baseline_volume"]
+        if latest_volume_is_zero:
+            flags.append("zero_latest_volume")
+        if baseline_volume_is_zero:
+            flags.append("zero_baseline_volume")
+        if latest_volume_is_zero and baseline_volume_is_zero:
+            message = "حجم کندل آخر و هر ۲۰ کندل مبنای مقایسه صفر است؛ احتمال کم‌معامله‌بودن نماد یا نبود داده حجم وجود دارد."
+        elif latest_volume_is_zero:
+            message = "حجم آخرین کندل بسته‌شده صفر است؛ میانگین ۲۰ کندل قبل مثبت است و این تایم‌فریم برای تأیید ورود کنار گذاشته شد."
+        else:
+            message = "حجم هر ۲۰ کندل مبنای مقایسه صفر است؛ نسبت حجم قابل اتکا نیست و این تایم‌فریم برای تأیید ورود کنار گذاشته شد."
         return {
             "status": "insufficient_data",
             "candle_count": len(candles),
             "trade_signal": None,
-            "message": "حجم کندل آخر یا میانگین حجم ۲۰ کندل قبلی صفر است؛ داده برای تأیید ورود کافی نیست.",
-            "data_quality_flags": ["zero_latest_or_baseline_volume"],
+            "message": message,
+            "data_quality_flags": flags,
+            "volume_diagnostics": volume_diagnostics,
         }
     # Extreme ratios are more likely to reflect a near-zero baseline or a bad
     # exchange candle than a reliable momentum signal. Keep them out of scoring.
@@ -229,6 +255,7 @@ def analyze_candles(
             "candle_count": len(candles),
             "trade_signal": None,
             "volume_ratio_vs_20": round(volume_ratio, 4),
+            "volume_diagnostics": volume_diagnostics,
             "message": "نسبت حجم کندل آخر به میانگین ۲۰ کندل قبلی بیش از ۲۰ برابر است؛ احتمال داده پرت وجود دارد و این تایم‌فریم از تأیید کنار گذاشته شد.",
             "data_quality_flags": ["extreme_volume_ratio"],
         }
@@ -356,6 +383,7 @@ def analyze_candles(
         "rsi14": round(rsi14, 4) if rsi14 is not None else None,
         "atr14": round(atr14, 8) if atr14 is not None else None,
         "volume_ratio_vs_20": round(volume_ratio, 4) if volume_ratio is not None else None,
+        "volume_diagnostics": volume_diagnostics,
         "technical_score": score,
         "setup": setup,
         "entry_reference": round(entry_price, 8) if setup == "watch_long" else None,
