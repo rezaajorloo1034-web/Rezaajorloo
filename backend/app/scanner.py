@@ -160,6 +160,10 @@ def analyze_candles(
 
     if any(not isfinite(value) for value in closes + highs + lows + volumes):
         return {"status": "invalid_data", "trade_signal": None, "message": "کندل شامل مقدار غیرمتناهی است."}
+    if any(timestamp <= 0 for timestamp in times):
+        return {"status": "invalid_data", "trade_signal": None, "message": "زمان کندل باید مثبت باشد."}
+    if any(later <= earlier for earlier, later in zip(times, times[1:])):
+        return {"status": "invalid_data", "trade_signal": None, "message": "زمان کندل‌ها باید یکتا و به‌ترتیب صعودی باشد؛ داده تکراری یا نامرتب رد شد."}
     if any(value <= 0 for value in closes + highs + lows) or any(value < 0 for value in volumes):
         return {"status": "invalid_data", "trade_signal": None, "message": "قیمت‌ها باید مثبت و حجم‌ها نامنفی باشند."}
     if any(high < low for high, low in zip(highs, lows)):
@@ -298,6 +302,8 @@ def analyze_candles(
         "status": "analyzed",
         "candle_count": len(candles),
         "latest_candle_time": times[-1],
+        "latest_candle_open_time": times[-1],
+        "candle_timestamp_semantics": "UTC Unix timestamp marking candle open; latest_closed_candle_time is the close time",
         "last_close": last_close,
         "change_percent_last_candle": round(change_pct, 5),
         "ema20": round(ema20, 8),
