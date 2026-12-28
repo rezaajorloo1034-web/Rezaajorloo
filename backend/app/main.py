@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from .config import settings
 from .risk import size_position
-from .scanner import analyze_orderbook, analyze_candles
+from .scanner import analyze_orderbook, analyze_candles, score_opportunity
 from .exchanges.nobitex import get_orderbook as get_nobitex_orderbook, get_all_orderbooks as get_all_nobitex_orderbooks, get_ohlc_history as get_nobitex_ohlc_history, ExchangeDataError as NobitexDataError
 from .exchanges.ramzinex import get_pairs as get_ramzinex_pairs, get_orderbook as get_ramzinex_orderbook, ExchangeDataError as RamzinexDataError
 
@@ -271,14 +271,25 @@ async def scan_nobitex_opportunities(
         closed.sort(key=lambda candle: int(candle["time"]))
         if not closed:
             raise ValueError("هنوز کندل بسته‌شده‌ای برای تحلیل دریافت نشده است.")
-        latest_close_time = int(closed[-1]["time"]) + interval
+        timestamps = [int(candle["time"]) for candle in closed]
+        if any(timestamp % interval != 0 for timestamp in timestamps):
+            raise ValueError("زمان شروع یک یا چند کندل با مرز بازه زمانی هم‌تراز نیست.")
+        if any(later - earlier != interval for earlier, later in zip(timestamps, timestamps[1:])):
+            raise ValueError("بین کندل‌های بسته‌شده فاصله یا پرش زمانی وجود دارد.")
+        latest_close_time = timestamps[-1] + interval
         if now_ts - latest_close_time > interval * 3:
             raise ValueError("آخرین کندل بسته‌شده بیش از سه بازه زمانی قدیمی است.")
         return closed, latest_close_time
 
-    async def inspect_timeframe(symbol: str, resolution: str, candidate_cash: float, best_ask: float):
+    async def inspect_timeframe(symbol: str, resolution: str, candidate_cash: float, best_ask: float,
+                                history: tuple[list[dict], int], common_close_time: int):
         try:
-            candles, latest_close_time = await fetch_closed_history(symbol, resolution)
+            interval = timeframe_seconds[resolution]
+            candles, _ = history
+            candles = [candle for candle in candles if int(candle["time"]) + interval <= common_close_time]
+            if len(candles) < 55:
+                raise ValueError("پس از هم‌زمان‌سازی تایم‌فریم‌ها، تاریخچه بسته‌شده کافی نیست.")
+            latest_close_time = int(candles[-1]["time"]) + interval
             analysis = analyze_candles(
                 candles,
                 settings.max_risk_per_trade_toman,
@@ -288,17 +299,15 @@ async def scan_nobitex_opportunities(
                 max_position_value_toman=candidate_cash * (max_position_exposure_percent / 100.0),
                 fee_percent_per_side=fee_percent_per_side,
                 slippage_buffer_percent=slippage_buffer_percent,
+                expected_interval_seconds=interval,
+                risk_safety_factor=0.90,
             )
             analysis["latest_closed_candle_time"] = latest_close_time
+            analysis["snapshot_close_time"] = common_close_time
             analysis["resolution"] = resolution
             return analysis
         except (ValueError, NobitexDataError) as exc:
-            return {
-                "status": "unavailable",
-                "trade_signal": None,
-                "resolution": resolution,
-                "message": str(exc),
-            }
+            return {"status": "unavailable", "trade_signal": None, "resolution": resolution, "message": str(exc)}
 
     async def inspect_candidate(item):
         symbol = item["symbol"]
@@ -314,6 +323,8 @@ async def scan_nobitex_opportunities(
             "available_risk_budget_toman": round(available_risk_budget, 2),
             "max_position_exposure_percent": max_position_exposure_percent,
             "max_position_value_toman": round(max_position_value_toman, 2),
+            "risk_safety_factor": 0.90,
+            "risk_safety_buffer_percent": 10.0,
             "fee_percent_per_side": fee_percent_per_side,
             "slippage_buffer_percent_round_trip": slippage_buffer_percent,
             "entry_price_basis": "best_ask",
@@ -324,47 +335,43 @@ async def scan_nobitex_opportunities(
             "note": "هر نماد یک گزینه مستقل است؛ حجم همه نتایج را نمی‌توان هم‌زمان با کل موجودی اجرا کرد.",
         }
         best_ask = float(item["best_ask"])
-        five_min, fifteen_min = await asyncio.gather(
-            inspect_timeframe(symbol, "5", candidate_cash, best_ask),
-            inspect_timeframe(symbol, "15", candidate_cash, best_ask),
+        histories = await asyncio.gather(
+            fetch_closed_history(symbol, "5"),
+            fetch_closed_history(symbol, "15"),
+            return_exceptions=True,
         )
-        item["technical_analysis"] = {"5m": five_min, "15m": fifteen_min}
-        both_analyzed = (
-            five_min.get("status") == "analyzed"
-            and fifteen_min.get("status") == "analyzed"
-        )
-        both_bullish = (
-            both_analyzed
-            and five_min.get("setup") == "watch_long"
-            and fifteen_min.get("setup") == "watch_long"
-        )
-        pressure = item.get("orderbook_pressure")
-        # A strong sell-side book is a hard confirmation conflict, not merely a small score deduction.
-        pressure_adjustment = 3 if pressure == "buy_side" else (-15 if pressure == "sell_side" else 0)
-        cost_penalty = min(float(item.get("estimated_total_cost_percent") or 0) * 5, 10)
-
-        if both_analyzed:
-            raw_score = (int(five_min.get("technical_score") or 0)
-                         + int(fifteen_min.get("technical_score") or 0)) / 2
-            item["opportunity_score"] = round(
-                max(0, min(100, raw_score + pressure_adjustment - cost_penalty)), 2
-            )
-            if both_bullish and pressure == "sell_side":
-                item["classification"] = "orderbook_conflict_watch_only"
-                item["classification_label"] = "تأیید تکنیکال صعودی است اما فشار فروش دفتر سفارش مانع تأیید نهایی است"
-            elif both_bullish:
-                item["classification"] = "multi_timeframe_watch_long"
-                item["classification_label"] = "هم‌جهتی صعودی ۵ و ۱۵ دقیقه و نبود فشار فروش؛ فقط نامزد بررسی"
-            elif five_min.get("setup") == "watch_long" or fifteen_min.get("setup") == "watch_long":
-                item["classification"] = "timeframe_conflict_watch_only"
-                item["classification_label"] = "ناهم‌جهتی تایم‌فریم‌ها؛ فقط زیرنظر"
-            else:
-                item["classification"] = "no_confirmed_setup"
-                item["classification_label"] = "شرایط ورود هم‌زمان تأیید نشد"
+        if any(isinstance(history, Exception) for history in histories):
+            five_error, fifteen_error = histories
+            five_min = ({"status": "unavailable", "trade_signal": None, "resolution": "5", "message": str(five_error)}
+                        if isinstance(five_error, Exception) else
+                        {"status": "unavailable", "trade_signal": None, "resolution": "5", "message": "هم‌زمان‌سازی تاریخچه ناموفق بود."})
+            fifteen_min = ({"status": "unavailable", "trade_signal": None, "resolution": "15", "message": str(fifteen_error)}
+                           if isinstance(fifteen_error, Exception) else
+                           {"status": "unavailable", "trade_signal": None, "resolution": "15", "message": "هم‌زمان‌سازی تاریخچه ناموفق بود."})
         else:
-            item["opportunity_score"] = None
-            item["classification"] = "technical_data_unavailable"
-            item["classification_label"] = "داده تکنیکال ناکافی یا قدیمی؛ امتیاز معتبر صادر نشد"
+            five_history, fifteen_history = histories
+            common_close_time = min(five_history[1], fifteen_history[1])
+            five_min, fifteen_min = await asyncio.gather(
+                inspect_timeframe(symbol, "5", candidate_cash, best_ask, five_history, common_close_time),
+                inspect_timeframe(symbol, "15", candidate_cash, best_ask, fifteen_history, common_close_time),
+            )
+        item["technical_analysis"] = {"5m": five_min, "15m": fifteen_min}
+        both_analyzed = (five_min.get("status") == "analyzed"
+                         and fifteen_min.get("status") == "analyzed"
+                         and five_min.get("latest_closed_candle_time") == fifteen_min.get("latest_closed_candle_time"))
+        if both_analyzed:
+            score, classification, classification_label = score_opportunity(
+                five_min, fifteen_min, item.get("orderbook_pressure"),
+                float(item.get("estimated_total_cost_percent") or 0.0),
+            )
+        else:
+            score, classification, classification_label = (
+                None, "technical_data_unavailable",
+                "داده تکنیکال ناکافی، قدیمی یا ناهم‌زمان؛ امتیاز معتبر صادر نشد",
+            )
+        item["opportunity_score"] = score
+        item["classification"] = classification
+        item["classification_label"] = classification_label
         item["trade_signal"] = None
         return item
 
@@ -403,6 +410,8 @@ async def scan_nobitex_opportunities(
             "per_trade_risk_budget_available_toman": round(available_risk_budget, 2),
             "max_position_exposure_percent": max_position_exposure_percent,
             "max_position_value_toman": round(max_position_value_toman, 2),
+            "risk_safety_factor": 0.90,
+            "risk_safety_buffer_percent": 10.0,
             "entry_price_basis": "best_ask",
             "fee_percent_per_side": fee_percent_per_side,
             "slippage_buffer_percent_round_trip": slippage_buffer_percent,
@@ -419,11 +428,13 @@ async def scan_nobitex_opportunities(
             "max_position_exposure_percent": max_position_exposure_percent,
             "entry_price_basis": "best_ask",
         },
-        "ranking_method": "غربال دفتر سفارش؛ سپس میانگین امتیاز تکنیکال ۵ و ۱۵ دقیقه با جریمه قوی فشار فروش و هزینه تخمینی. فشار فروش مانع تأیید نامزد صعودی است؛ نامزدها فقط برای بررسی‌اند.",
+        "ranking_method": "غربال دفتر سفارش؛ تحلیل ۵ و ۱۵ دقیقه در یک زمان بسته‌شدن مشترک؛ جریمه فشار فروش و هزینه تخمینی. فشار فروش مانع تأیید نامزد صعودی است؛ نامزدها فقط برای بررسی‌اند.",
+        "risk_safety_factor": 0.90,
+        "risk_safety_buffer_percent": 10.0,
         "results": ranked,
         "trading_mode": "paper",
         "live_trading_enabled": False,
-        "message": "کندل باز حذف می‌شود؛ حجم با best_ask، سقف ۲۵ درصدی ارزش هر موقعیت و برآورد کارمزد و لغزش محاسبه می‌شود. هم‌جهتی دو تایم‌فریم فقط نامزد بررسی است، نه سیگنال یا توصیه معامله. هیچ سفارش واقعی ارسال نمی‌شود.",
+        "message": "کندل باز و داده ناقص، نامنظم یا دارای پرش زمانی حذف می‌شود؛ دو تایم‌فریم فقط در مرز بسته‌شدن مشترک مقایسه می‌شوند. حجم با best_ask، سقف ۲۵ درصدی ارزش موقعیت، هزینه تخمینی و ۱۰ درصد حاشیه اطمینان ریسک محاسبه می‌شود. خروجی سیگنال یا سفارش واقعی نیست.",
     }
 
 
