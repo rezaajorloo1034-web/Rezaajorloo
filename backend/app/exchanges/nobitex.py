@@ -34,7 +34,7 @@ async def get_orderbook(symbol: str) -> dict[str, Any]:
                 continue
         return result
 
-    # IRT market prices are returned in rial. Convert to toman for display.
+    # Order-book prices for IRT markets are in rial; normalize to toman.
     divisor = 10.0 if clean_symbol.endswith("IRT") else 1.0
     asks = levels("asks")
     bids = levels("bids")
@@ -50,7 +50,7 @@ async def get_orderbook(symbol: str) -> dict[str, Any]:
     return {
         "exchange": "nobitex",
         "symbol": clean_symbol,
-        "currency_note": "قیمت بازارهای IRT به تومان تبدیل شده است؛ مقدار خام صرافی ریال است.",
+        "currency_note": "قیمت دفتر سفارش بازارهای IRT از ریال به تومان تبدیل شده است.",
         "last_price": last_price,
         "asks": asks[:20],
         "bids": bids[:20],
@@ -90,6 +90,7 @@ async def get_all_orderbooks() -> dict[str, dict[str, Any]]:
                     continue
             return parsed
 
+        # Order-book prices for IRT markets are in rial; normalize to toman.
         divisor = 10.0 if symbol.upper().endswith("IRT") else 1.0
         asks = parse_levels("asks")
         bids = parse_levels("bids")
@@ -98,7 +99,7 @@ async def get_all_orderbooks() -> dict[str, dict[str, Any]]:
         books[symbol.upper()] = {
             "exchange": "nobitex",
             "symbol": symbol.upper(),
-            "currency_note": "قیمت بازارهای IRT به تومان تبدیل شده است؛ مقدار خام صرافی ریال است.",
+            "currency_note": "قیمت دفتر سفارش بازارهای IRT از ریال به تومان تبدیل شده است.",
             "last_price": None,
             "asks": asks[:20],
             "bids": bids[:20],
@@ -111,7 +112,7 @@ async def get_all_orderbooks() -> dict[str, dict[str, Any]]:
 
 
 async def get_ohlc_history(symbol: str, resolution: str = "60", countback: int = 120) -> list[dict[str, Any]]:
-    """Fetch public OHLCV candles from Nobitex UDF history endpoint."""
+    """Fetch public OHLCV candles; Nobitex UDF prices are already in toman for IRT markets."""
     import time
 
     clean_symbol = symbol.upper().strip()
@@ -141,16 +142,16 @@ async def get_ohlc_history(symbol: str, resolution: str = "60", countback: int =
     if not fields or not fields[0] or len({len(field) for field in fields}) != 1:
         raise ExchangeDataError("ساختار تاریخچه کندل نوبیتکس ناقص است.")
 
-    divisor = 10.0 if clean_symbol.endswith("IRT") else 1.0
     candles = []
     try:
         for timestamp, open_price, high, low, close, volume in zip(*fields):
             candles.append({
                 "time": int(timestamp),
-                "open": float(open_price) / divisor,
-                "high": float(high) / divisor,
-                "low": float(low) / divisor,
-                "close": float(close) / divisor,
+                # UDF OHLC prices are already toman for IRT markets.
+                "open": float(open_price),
+                "high": float(high),
+                "low": float(low),
+                "close": float(close),
                 "volume": float(volume),
             })
     except (TypeError, ValueError, OverflowError) as exc:
