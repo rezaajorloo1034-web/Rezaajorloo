@@ -108,3 +108,53 @@ async def get_all_orderbooks() -> dict[str, dict[str, Any]]:
     if not books:
         raise ExchangeDataError("در پاسخ نوبیتکس هیچ دفتر سفارش معتبری پیدا نشد.")
     return books
+
+
+async def get_ohlc_history(symbol: str, resolution: str = "60", countback: int = 120) -> list[dict[str, Any]]:
+    """Fetch public OHLCV candles from Nobitex UDF history endpoint."""
+    import time
+
+    clean_symbol = symbol.upper().strip()
+    allowed_resolutions = {"1", "5", "15", "30", "60", "180", "240", "360", "720", "D", "2D", "3D"}
+    if not clean_symbol or len(clean_symbol) > 24 or not clean_symbol.isalnum():
+        raise ValueError("نماد بازار معتبر نیست.")
+    if resolution not in allowed_resolutions:
+        raise ValueError("بازه زمانی کندل پشتیبانی نمی‌شود.")
+    if countback < 55 or countback > 500:
+        raise ValueError("تعداد کندل باید بین ۵۵ تا ۵۰۰ باشد.")
+
+    url = f"{BASE_URL}/market/udf/history"
+    params = {"symbol": clean_symbol, "resolution": resolution, "to": int(time.time()), "countback": countback}
+    timeout = httpx.Timeout(12.0, connect=5.0)
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.get(url, params=params)
+            response.raise_for_status()
+            payload = response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        raise ExchangeDataError("دریافت تاریخچه کندل‌های عمومی نوبیتکس ناموفق بود.") from exc
+
+    if payload.get("s") != "ok":
+        raise ExchangeDataError(f"تاریخچه کندل در دسترس نیست: {payload.get('errmsg', payload.get('s', 'unknown'))}")
+
+    fields = [payload.get(key) or [] for key in ("t", "o", "h", "l", "c", "v")]
+    if not fields or not fields[0] or len({len(field) for field in fields}) != 1:
+        raise ExchangeDataError("ساختار تاریخچه کندل نوبیتکس ناقص است.")
+
+    divisor = 10.0 if clean_symbol.endswith("IRT") else 1.0
+    candles = []
+    try:
+        for timestamp, open_price, high, low, close, volume in zip(*fields):
+            candles.append({
+                "time": int(timestamp),
+                "open": float(open_price) / divisor,
+                "high": float(high) / divisor,
+                "low": float(low) / divisor,
+                "close": float(close) / divisor,
+                "volume": float(volume),
+            })
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ExchangeDataError("مقادیر تاریخچه کندل نوبیتکس معتبر نیستند.") from exc
+
+    candles.sort(key=lambda candle: candle["time"])
+    return candles
