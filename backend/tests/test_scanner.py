@@ -38,13 +38,14 @@ def test_analyze_orderbook_rejects_crossed_book():
     assert result["trade_signal"] is None
 
 
-def test_analyze_orderbook_handles_zero_total_volume():
+def test_analyze_orderbook_rejects_zero_volume_levels():
     result = analyze_orderbook({
         "bids": [{"price": 99, "amount": 0}],
         "asks": [{"price": 101, "amount": 0}],
     })
-    assert result["status"] == "observed"
-    assert result["orderbook_imbalance"] is None
+    # The scanner requires positive displayed amounts; zero-depth books are invalid.
+    assert result["status"] == "invalid_data"
+    assert result["trade_signal"] is None
 
 
 from app.scanner import analyze_candles
