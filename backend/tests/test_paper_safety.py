@@ -9,7 +9,14 @@ import app.main as main
 client = TestClient(main.app)
 
 
+def _paper_post(path, **kwargs):
+    headers = kwargs.pop("headers", {})
+    headers["Authorization"] = "Bearer test-paper-token"
+    return client.post(path, headers=headers, **kwargs)
+
+
 def _isolated_paper_account(monkeypatch, cash=50_000_000.0):
+    monkeypatch.setattr(main, "PAPER_API_TOKEN", "test-paper-token")
     account = {
         "starting_capital_toman": 50_000_000.0,
         "cash_toman": cash,
@@ -23,7 +30,7 @@ def _isolated_paper_account(monkeypatch, cash=50_000_000.0):
 
 def test_paper_open_applies_safety_factor_exposure_and_estimated_costs(monkeypatch):
     account = _isolated_paper_account(monkeypatch)
-    response = client.post("/paper/open", json={
+    response = _paper_post("/paper/open", json={
         "symbol": "BTCIRT",
         "entry": 1_000,
         "stop": 500,
@@ -53,7 +60,7 @@ def test_paper_open_blocks_when_daily_loss_cap_is_exhausted(monkeypatch):
         "realized_pnl_toman": -600_000,
     })
 
-    response = client.post("/paper/open", json={
+    response = _paper_post("/paper/open", json={
         "symbol": "ETHIRT",
         "entry": 1_000,
         "stop": 900,
@@ -80,7 +87,7 @@ def test_daily_realized_loss_uses_only_current_utc_day_losses(monkeypatch):
 
 def test_paper_close_deducts_entry_exit_fees_and_slippage(monkeypatch):
     account = _isolated_paper_account(monkeypatch)
-    opened = client.post("/paper/open", json={
+    opened = _paper_post("/paper/open", json={
         "symbol": "XRPIRT",
         "entry": 1_000,
         "stop": 500,
@@ -89,7 +96,7 @@ def test_paper_close_deducts_entry_exit_fees_and_slippage(monkeypatch):
     assert opened.status_code == 200
     trade_id = opened.json()["trade"]["trade_id"]
 
-    closed = client.post(f"/paper/close/{trade_id}", json={"exit_price": 1_000})
+    closed = _paper_post(f"/paper/close/{trade_id}", json={"exit_price": 1_000})
     assert closed.status_code == 200
     trade = closed.json()["trade"]
     assert trade["entry_fee_toman"] > 0
@@ -101,7 +108,7 @@ def test_paper_close_deducts_entry_exit_fees_and_slippage(monkeypatch):
 
 
 def test_paper_open_rejects_non_finite_prices():
-    response = client.post("/paper/open", json={
+    response = _paper_post("/paper/open", json={
         "symbol": "BTCIRT",
         "entry": "Infinity",
         "stop": 900,
@@ -112,22 +119,37 @@ def test_paper_open_rejects_non_finite_prices():
 
 def test_paper_open_still_enforces_position_count_and_duplicate_symbol(monkeypatch):
     account = _isolated_paper_account(monkeypatch)
-    first = client.post("/paper/open", json={
+    first = _paper_post("/paper/open", json={
         "symbol": "BTCIRT", "entry": 1_000, "stop": 500, "target": 1_500
     })
     assert first.status_code == 200
-    duplicate = client.post("/paper/open", json={
+    duplicate = _paper_post("/paper/open", json={
         "symbol": "BTCIRT", "entry": 1_000, "stop": 500, "target": 1_500
     })
     assert duplicate.status_code == 409
 
     for symbol in ("ETHIRT", "XRPIRT"):
-        result = client.post("/paper/open", json={
+        result = _paper_post("/paper/open", json={
             "symbol": symbol, "entry": 1_000, "stop": 500, "target": 1_500
         })
         assert result.status_code == 200
-    fourth = client.post("/paper/open", json={
+    fourth = _paper_post("/paper/open", json={
         "symbol": "ZECIRT", "entry": 1_000, "stop": 500, "target": 1_500
     })
     assert fourth.status_code == 400
     assert len(account["positions"]) == 3
+
+
+
+def test_paper_mutations_fail_closed_without_configured_token(monkeypatch):
+    _isolated_paper_account(monkeypatch)
+    response_without_header = client.post("/paper/open", json={
+        "symbol": "BTCIRT", "entry": 1_000, "stop": 900, "target": 1_200
+    })
+    assert response_without_header.status_code == 401
+
+    monkeypatch.setattr(main, "PAPER_API_TOKEN", "")
+    response_without_server_secret = client.post("/paper/open", json={
+        "symbol": "BTCIRT", "entry": 1_000, "stop": 900, "target": 1_200
+    })
+    assert response_without_server_secret.status_code == 503
