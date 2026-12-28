@@ -253,8 +253,8 @@ async def scan_nobitex_markets(
 @app.get("/scan/nobitex/opportunities")
 async def scan_nobitex_opportunities(
     quote: str = Query("IRT", description="ارز مظنه: IRT یا USDT"),
-    limit: int = Query(40, ge=1, le=50, description="تعداد نمادهایی که از نظر دفتر سفارش غربال می‌شوند"),
-    candle_limit: int = Query(40, ge=1, le=40, description="حداکثر تعداد نمادهایی که تحلیل دو تایم‌فریم می‌گیرند"),
+    limit: int = Query(30, ge=1, le=40, description="تعداد نمادهایی که از نظر دفتر سفارش غربال می‌شوند؛ حداکثر ۴۰"),
+    candle_limit: int = Query(30, ge=1, le=40, description="تعداد نمادهایی که تحلیل دو تایم‌فریم می‌گیرند؛ حداکثر ۴۰"),
     countback: int = Query(120, ge=55, le=300, description="تعداد کندل‌های درخواستی برای هر تایم‌فریم"),
     max_spread_percent: float = Query(0.5, ge=0, le=10),
     min_side_notional: float = Query(0, ge=0),
@@ -300,7 +300,7 @@ async def scan_nobitex_opportunities(
     ))
     shortlist = candidates[:limit]
     technical_targets = shortlist[:candle_limit]
-    semaphore = asyncio.Semaphore(3)
+    semaphore = asyncio.Semaphore(5)
     timeframe_seconds = {"5": 300, "15": 900}
 
     # Each scanner result is an independent alternative against current paper capacity.
@@ -604,7 +604,7 @@ async def scan_nobitex_opportunities(
         "trading_mode": "paper",
         "live_trading_enabled": False,
         "timeframe_freshness_policy": {"5m_max_age_seconds": 600, "15m_max_age_seconds": 900, "max_snapshot_skew_seconds": MAX_TIMEFRAME_SKEW_SECONDS, "method": "latest_closed_candle_per_timeframe"},
-        "message": "تا ۴۰ نماد با دو تایم‌فریم بررسی می‌شوند؛ خطاهای موقت دریافت کندل تا دو بار دوباره امتحان می‌شوند. داده نامعتبر، ناکافی، خطای دریافت و نبود setup جداگانه گزارش می‌شوند. سابقه فشار خرید در حافظه فرایند نگهداری می‌شود و با restart پاک می‌شود. خروجی صرفاً پایش است؛ هیچ سفارش واقعی ارسال نمی‌شود.",
+        "message": "به‌صورت پیش‌فرض ۳۰ نماد و در صورت درخواست تا ۴۰ نماد با دو تایم‌فریم بررسی می‌شوند؛ خطاهای موقت دریافت کندل تا دو بار دوباره امتحان می‌شوند. داده نامعتبر، ناکافی، خطای دریافت و نبود setup جداگانه گزارش می‌شوند. سابقه فشار خرید در حافظه فرایند نگهداری می‌شود و با restart پاک می‌شود. خروجی صرفاً پایش است؛ هیچ سفارش واقعی ارسال نمی‌شود.",
     }
 
 
