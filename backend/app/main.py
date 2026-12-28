@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from .config import settings
 from .risk import size_position
-from .scanner import analyze_orderbook, analyze_candles, score_opportunity
+from .scanner import analyze_orderbook, analyze_candles, score_opportunity, check_entry_price_alignment
 from .exchanges.nobitex import get_orderbook as get_nobitex_orderbook, get_all_orderbooks as get_all_nobitex_orderbooks, get_ohlc_history as get_nobitex_ohlc_history, ExchangeDataError as NobitexDataError
 from .exchanges.ramzinex import get_pairs as get_ramzinex_pairs, get_orderbook as get_ramzinex_orderbook, ExchangeDataError as RamzinexDataError
 
@@ -395,10 +395,30 @@ async def scan_nobitex_opportunities(
             else "excessive_skew" if both_analyzed
             else "one_or_more_timeframes_unavailable"
         )
-        if timeframe_alignment_ok:
+        price_checks = {}
+        if both_analyzed:
+            for label, analysis in (("5m", five_min), ("15m", fifteen_min)):
+                price_checks[label] = check_entry_price_alignment(
+                    analysis["last_close"], analysis["atr14"], best_ask
+                )
+        item["entry_price_reconciliation"] = price_checks
+        price_alignment_ok = both_analyzed and all(
+            check.get("is_aligned") is True for check in price_checks.values()
+        )
+        item["entry_price_alignment_status"] = (
+            "aligned" if price_alignment_ok
+            else "price_divergence" if both_analyzed
+            else "not_evaluated"
+        )
+        if timeframe_alignment_ok and price_alignment_ok:
             score, classification, classification_label = score_opportunity(
                 five_min, fifteen_min, item.get("orderbook_pressure"),
                 float(item.get("estimated_total_cost_percent") or 0.0),
+            )
+        elif timeframe_alignment_ok and not price_alignment_ok:
+            score, classification, classification_label = (
+                None, "price_divergence_watch_only",
+                "قیمت فروش لحظه‌ای با قیمت بسته‌شدن کندل‌ها بیش از آستانه مجاز فاصله دارد؛ تا همگرایی قیمت فقط پایش شود",
             )
         else:
             score, classification, classification_label = (
@@ -464,7 +484,7 @@ async def scan_nobitex_opportunities(
             "max_position_exposure_percent": max_position_exposure_percent,
             "entry_price_basis": "best_ask",
         },
-        "ranking_method": "غربال دفتر سفارش؛ هر تایم‌فریم با آخرین کندل بسته‌شده خودش و حد تازگی مستقل (۵ دقیقه: ۱۰ دقیقه؛ ۱۵ دقیقه: ۱۵ دقیقه) تحلیل می‌شود؛ اختلاف زمان snapshot حداکثر ۱۵ دقیقه؛ جریمه فشار فروش و هزینه تخمینی. نامزدها فقط برای بررسی‌اند.",
+        "ranking_method": "غربال دفتر سفارش؛ هر تایم‌فریم با آخرین کندل بسته‌شده خودش و حد تازگی مستقل (۵ دقیقه: ۱۰ دقیقه؛ ۱۵ دقیقه: ۱۵ دقیقه) تحلیل می‌شود؛ اختلاف زمان snapshot حداکثر ۱۵ دقیقه؛ تطبیق قیمت بهترین فروش با بسته‌شدن کندل هر دو تایم‌فریم؛ حذف نسبت حجم بیش از ۲۰ برابر به‌عنوان داده پرت؛ جریمه فشار فروش و هزینه تخمینی. نامزدها فقط برای بررسی‌اند.",
         "risk_safety_factor": 0.90,
         "risk_safety_buffer_percent": 10.0,
         "results": ranked,
