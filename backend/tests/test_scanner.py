@@ -75,3 +75,49 @@ def test_analyze_candles_returns_indicators_without_live_signal():
     assert result["rsi14"] is not None
     assert result["atr14"] > 0
     assert result["trade_signal"] is None
+
+
+
+def _bullish_candles_for_sizing_test():
+    candles = []
+    for i in range(80):
+        close = 100 + i * 0.2 + (2 if i % 4 in (2, 3) else 0)
+        candles.append({
+            "time": 1_700_000_000 + i * 300,
+            "open": close - 0.1,
+            "high": close + 1,
+            "low": close - 1,
+            "close": close,
+            "volume": 100 + (20 if i == 79 else 0),
+        })
+    return candles
+
+
+def test_analyze_candles_caps_position_value_by_available_paper_cash():
+    result = analyze_candles(
+        _bullish_candles_for_sizing_test(),
+        risk_budget_toman=200_000,
+        available_cash_toman=1_000,
+        available_risk_budget_toman=150_000,
+    )
+
+    assert result["setup"] == "watch_long"
+    assert result["position_sizing_status"] == "cash_limited"
+    assert result["cash_limited"] is True
+    assert result["theoretical_position_value_toman"] <= 1_000
+    assert result["theoretical_planned_loss_toman"] <= 150_000
+
+
+def test_analyze_candles_caps_planned_loss_by_remaining_open_risk():
+    result = analyze_candles(
+        _bullish_candles_for_sizing_test(),
+        risk_budget_toman=200_000,
+        available_cash_toman=1_000_000_000,
+        available_risk_budget_toman=50_000,
+    )
+
+    assert result["setup"] == "watch_long"
+    assert result["risk_budget_toman"] == 50_000
+    assert result["position_sizing_status"] == "risk_limited"
+    assert result["theoretical_planned_loss_toman"] <= 50_000
+    assert result["theoretical_position_value_toman"] <= 1_000_000_000
