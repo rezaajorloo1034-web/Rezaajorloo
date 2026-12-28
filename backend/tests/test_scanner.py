@@ -150,7 +150,7 @@ def test_analyze_candles_includes_round_trip_costs_in_planned_risk():
     result_with_costs = analyze_candles(
         candles,
         risk_budget_toman=200_000,
-        available_cash_toman=1_000_000,
+        available_cash_toman=10_000_000,
         entry_price_override=125,
         fee_percent_per_side=0.2,
         slippage_buffer_percent=0.1,
@@ -158,7 +158,7 @@ def test_analyze_candles_includes_round_trip_costs_in_planned_risk():
     result_without_costs = analyze_candles(
         candles,
         risk_budget_toman=200_000,
-        available_cash_toman=1_000_000,
+        available_cash_toman=10_000_000,
         entry_price_override=125,
         fee_percent_per_side=0,
         slippage_buffer_percent=0,
