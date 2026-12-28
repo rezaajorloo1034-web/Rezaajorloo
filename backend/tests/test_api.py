@@ -41,3 +41,13 @@ def test_opportunity_scanner_defaults_to_40_symbols_and_caps_at_40():
     assert by_name["limit"]["schema"]["maximum"] == 40
     assert by_name["candle_limit"]["schema"]["default"] == 40
     assert by_name["candle_limit"]["schema"]["maximum"] == 40
+
+
+
+def test_opportunity_scanner_exposes_compact_summary_view():
+    schema = app.openapi()
+    params = schema["paths"]["/scan/nobitex/opportunities"]["get"]["parameters"]
+    by_name = {item["name"]: item for item in params}
+
+    assert by_name["view"]["schema"]["default"] == "full"
+    assert by_name["view"]["schema"]["pattern"] == "^(full|summary)$"
