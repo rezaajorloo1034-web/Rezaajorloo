@@ -135,6 +135,10 @@ def analyze_candles(
     risk_budget_toman: float = 200_000.0,
     available_cash_toman: float | None = None,
     available_risk_budget_toman: float | None = None,
+    entry_price_override: float | None = None,
+    max_position_value_toman: float | None = None,
+    fee_percent_per_side: float = 0.2,
+    slippage_buffer_percent: float = 0.1,
 ) -> dict[str, Any]:
     """Technical snapshot from chronological OHLCV candles; never emits an execution order."""
     if len(candles) < 55:
@@ -210,36 +214,60 @@ def analyze_candles(
         score = min(score, 50)
 
     setup = "watch_long" if bullish_trend and rsi14 is not None and 50 <= rsi14 <= 70 and score >= 60 else "no_setup"
+    entry_price = float(entry_price_override) if entry_price_override is not None else last_close
     stop = last_close - (1.5 * atr14) if atr14 is not None else None
-    target = last_close + (3.0 * atr14) if atr14 is not None else None
-    risk_per_unit = (last_close - stop) if stop is not None and stop > 0 and last_close > stop else None
+    target = entry_price + (3.0 * atr14) if atr14 is not None else None
+    valid_stop = stop is not None and stop > 0 and entry_price > stop
+    price_risk_per_unit = (entry_price - stop) if valid_stop else None
+    fee_rate = max(0.0, float(fee_percent_per_side)) / 100.0
+    slippage_rate = max(0.0, float(slippage_buffer_percent)) / 100.0
+    estimated_cost_per_unit = (
+        entry_price * fee_rate + stop * fee_rate + entry_price * slippage_rate
+        if valid_stop else None
+    )
+    total_risk_per_unit = (
+        price_risk_per_unit + estimated_cost_per_unit
+        if price_risk_per_unit is not None and estimated_cost_per_unit is not None
+        else None
+    )
     effective_risk_budget = (
         min(risk_budget_toman, max(0.0, available_risk_budget_toman))
         if available_risk_budget_toman is not None
         else risk_budget_toman
     )
     risk_limited_quantity = (
-        effective_risk_budget / risk_per_unit
-        if risk_per_unit is not None and risk_per_unit > 0 and effective_risk_budget > 0
+        effective_risk_budget / total_risk_per_unit
+        if total_risk_per_unit is not None and total_risk_per_unit > 0 and effective_risk_budget > 0
         else None
     )
     cash_limited_quantity = (
-        max(0.0, available_cash_toman) / last_close
-        if available_cash_toman is not None and last_close > 0
+        max(0.0, available_cash_toman) / entry_price
+        if available_cash_toman is not None and entry_price > 0
         else None
     )
-    quantity = risk_limited_quantity
-    if cash_limited_quantity is not None:
-        quantity = min(quantity, cash_limited_quantity) if quantity is not None else None
-    # Round down, never up, so the displayed position cannot exceed available cash.
+    exposure_limited_quantity = (
+        max(0.0, max_position_value_toman) / entry_price
+        if max_position_value_toman is not None and entry_price > 0
+        else None
+    )
+    quantity_limits = [
+        value for value in (risk_limited_quantity, cash_limited_quantity, exposure_limited_quantity)
+        if value is not None
+    ]
+    quantity = min(quantity_limits) if quantity_limits else None
+    # Round down, never up, so displayed exposure and risk cannot exceed their caps.
     quantity = (int(quantity * 10_000_000_000) / 10_000_000_000) if quantity is not None else None
-    position_value = quantity * last_close if quantity is not None else None
-    planned_loss = quantity * risk_per_unit if quantity is not None and risk_per_unit is not None else None
+    position_value = quantity * entry_price if quantity is not None else None
+    price_loss = quantity * price_risk_per_unit if quantity is not None and price_risk_per_unit is not None else None
+    cost_buffer = quantity * estimated_cost_per_unit if quantity is not None and estimated_cost_per_unit is not None else None
+    planned_loss = quantity * total_risk_per_unit if quantity is not None and total_risk_per_unit is not None else None
     cash_limited = (
-        quantity is not None
-        and risk_limited_quantity is not None
-        and cash_limited_quantity is not None
-        and cash_limited_quantity < risk_limited_quantity
+        quantity is not None and cash_limited_quantity is not None
+        and cash_limited_quantity <= quantity + 1e-10
+    )
+    exposure_limited = (
+        quantity is not None and exposure_limited_quantity is not None
+        and exposure_limited_quantity <= quantity + 1e-10
     )
 
     return {
@@ -255,24 +283,33 @@ def analyze_candles(
         "volume_ratio_vs_20": round(volume_ratio, 4) if volume_ratio is not None else None,
         "technical_score": score,
         "setup": setup,
-        "entry_reference": last_close if setup == "watch_long" else None,
+        "entry_reference": round(entry_price, 8) if setup == "watch_long" else None,
+        "entry_reference_source": "best_ask" if setup == "watch_long" and entry_price_override is not None else ("last_closed_candle" if setup == "watch_long" else None),
         "suggested_stop_reference": round(stop, 8) if setup == "watch_long" and stop is not None else None,
         "suggested_target_reference": round(target, 8) if setup == "watch_long" and target is not None else None,
         "risk_budget_toman": round(effective_risk_budget, 2),
         "available_cash_toman": round(available_cash_toman, 2) if available_cash_toman is not None else None,
+        "max_position_value_toman": round(max_position_value_toman, 2) if max_position_value_toman is not None else None,
+        "fee_percent_per_side": round(float(fee_percent_per_side), 5),
+        "slippage_buffer_percent_round_trip": round(float(slippage_buffer_percent), 5),
         "risk_limited_quantity": round(risk_limited_quantity, 10) if setup == "watch_long" and risk_limited_quantity is not None else None,
         "cash_limited_quantity": round(cash_limited_quantity, 10) if setup == "watch_long" and cash_limited_quantity is not None else None,
+        "exposure_limited_quantity": round(exposure_limited_quantity, 10) if setup == "watch_long" and exposure_limited_quantity is not None else None,
         "cash_limited": cash_limited if setup == "watch_long" else False,
+        "exposure_limited": exposure_limited if setup == "watch_long" else False,
         "theoretical_quantity": round(quantity, 10) if setup == "watch_long" and quantity is not None else None,
         "theoretical_position_value_toman": round(position_value, 2) if setup == "watch_long" and position_value is not None else None,
+        "theoretical_price_loss_toman": round(price_loss, 2) if setup == "watch_long" and price_loss is not None else None,
+        "theoretical_cost_buffer_toman": round(cost_buffer, 2) if setup == "watch_long" and cost_buffer is not None else None,
         "theoretical_planned_loss_toman": round(planned_loss, 2) if setup == "watch_long" and planned_loss is not None else None,
         "position_sizing_status": (
             "no_available_cash_or_risk_budget" if setup == "watch_long" and (quantity is None or quantity <= 0)
+            else "exposure_limited" if setup == "watch_long" and exposure_limited
             else "cash_limited" if setup == "watch_long" and cash_limited
             else "risk_limited" if setup == "watch_long" and quantity is not None
             else "not_applicable"
         ),
         "reasons": reasons,
         "trade_signal": None,
-        "message": "این تحلیل تکنیکال صرفاً فیلتر اولیه است. قیمت ورود مرجع از کندل است، نه قیمت اجرای سفارش؛ پیش از هر تصمیم باید دفتر سفارش، کارمزد، لغزش و حداقل حجم معامله بررسی شود. هیچ سفارش واقعی ارسال نمی‌شود.",
+        "message": "حجم نظری با بهترین قیمت فروش دفتر سفارش، سقف مواجهه سرمایه و برآورد کارمزد و لغزش محاسبه شده است؛ این مقادیر تضمین اجرای واقعی یا سقف زیان قطعی نیستند. هیچ سفارش واقعی ارسال نمی‌شود.",
     }
