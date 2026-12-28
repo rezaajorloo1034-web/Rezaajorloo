@@ -9,8 +9,8 @@ from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 from .config import settings
 from .risk import size_position
-from .scanner import analyze_orderbook
-from .exchanges.nobitex import get_orderbook as get_nobitex_orderbook, get_all_orderbooks as get_all_nobitex_orderbooks, ExchangeDataError as NobitexDataError
+from .scanner import analyze_orderbook, analyze_candles
+from .exchanges.nobitex import get_orderbook as get_nobitex_orderbook, get_all_orderbooks as get_all_nobitex_orderbooks, get_ohlc_history as get_nobitex_ohlc_history, ExchangeDataError as NobitexDataError
 from .exchanges.ramzinex import get_pairs as get_ramzinex_pairs, get_orderbook as get_ramzinex_orderbook, ExchangeDataError as RamzinexDataError
 
 app = FastAPI(title="Hamrah-trader API", version="0.7.0",
@@ -187,6 +187,31 @@ async def scan_nobitex_markets(
         "live_trading_enabled": False,
         "message": "کارمزد و لغزش فقط برآوردهای قابل تنظیم کاربر هستند، نه نرخ تأییدشده حساب یا لغزش واقعی اجرا. عمق ۱۰ ردیف اول تضمین پرشدن سفارش نیست. حداقل ارزش معامله فقط با عمق نمایشی مقایسه می‌شود. این خروجی سیگنال خریدوفروش یا تضمین سود نیست.",
     }
+
+
+@app.get("/analysis/nobitex/{symbol}")
+async def analyze_nobitex_symbol(
+    symbol: str,
+    resolution: str = Query("60", description="بازه کندل: 1، 5، 15، 30، 60 یا D"),
+    countback: int = Query(120, ge=55, le=500, description="تعداد کندل‌های تاریخچه"),
+    risk_budget_toman: float = Query(200000, gt=0, le=200000, description="بودجه ریسک نظری هر معامله به تومان"),
+):
+    try:
+        candles = await get_nobitex_ohlc_history(symbol, resolution, countback)
+        result = analyze_candles(candles, risk_budget_toman)
+        return {
+            "exchange": "nobitex",
+            "symbol": symbol.upper(),
+            "resolution": resolution,
+            "currency_note": "قیمت بازارهای IRT به تومان تبدیل شده است.",
+            "analysis": result,
+            "trading_mode": "paper",
+            "live_trading_enabled": False,
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except NobitexDataError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 @app.get("/scan/nobitex/{symbol}")
 async def scan_nobitex(symbol: str):
