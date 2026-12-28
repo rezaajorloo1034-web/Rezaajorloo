@@ -85,9 +85,9 @@ def _timeframe_snapshot_freshness(resolution: str, now_ts: int, latest_close_tim
     }
 
 class SizingRequest(BaseModel):
-    entry: float = Field(gt=0)
-    stop: float = Field(gt=0)
-    capital_toman: float = Field(gt=0)
+    entry: float = Field(gt=0, allow_inf_nan=False)
+    stop: float = Field(gt=0, allow_inf_nan=False)
+    capital_toman: float = Field(gt=0, allow_inf_nan=False)
 
 @app.get("/health")
 def health():
@@ -543,27 +543,34 @@ async def scan_nobitex_opportunities(
     ))
     technical_status_counts = {
         "both_timeframes_analyzed": 0,
-        "no_confirmed_setup": 0,
         "invalid_data": 0,
         "insufficient_data": 0,
         "unavailable": 0,
+        "not_analyzed": 0,
     }
-    for item in ranked:
+    technical_classification_counts: dict[str, int] = {}
+    technical_items = [item for item in ranked if item.get("technical_analysis")]
+    for item in technical_items:
         analyses = item.get("technical_analysis") or {}
         statuses = [
             (analyses.get("5m") or {}).get("status"),
             (analyses.get("15m") or {}).get("status"),
         ]
-        if statuses == ["analyzed", "analyzed"]:
-            technical_status_counts["both_timeframes_analyzed"] += 1
-        if item.get("classification") == "no_confirmed_setup":
-            technical_status_counts["no_confirmed_setup"] += 1
         if "invalid_data" in statuses:
-            technical_status_counts["invalid_data"] += 1
-        if "insufficient_data" in statuses:
-            technical_status_counts["insufficient_data"] += 1
-        if "unavailable" in statuses:
-            technical_status_counts["unavailable"] += 1
+            bucket = "invalid_data"
+        elif "insufficient_data" in statuses:
+            bucket = "insufficient_data"
+        elif "unavailable" in statuses:
+            bucket = "unavailable"
+        elif statuses == ["analyzed", "analyzed"]:
+            bucket = "both_timeframes_analyzed"
+        else:
+            bucket = "not_analyzed"
+        technical_status_counts[bucket] += 1
+        classification = str(item.get("classification") or "unclassified")
+        technical_classification_counts[classification] = (
+            technical_classification_counts.get(classification, 0) + 1
+        )
     confirmed_count = sum(
         1 for item in ranked if item.get("classification") == "multi_timeframe_watch_long"
     )
@@ -576,6 +583,8 @@ async def scan_nobitex_opportunities(
         "orderbook_shortlist_count": len(shortlist),
         "technical_analysis_count": len(technical_targets),
         "technical_status_counts": technical_status_counts,
+        "technical_classification_counts": technical_classification_counts,
+        "technical_status_counts_are_exclusive": True,
         "pressure_history_policy": {
             "window_seconds": PRESSURE_HISTORY_WINDOW_SECONDS,
             "required_consecutive_buy_scans_for_priority": 3,
@@ -857,6 +866,11 @@ PAPER_MONITOR_TASK = None
 
 
 def _close_paper_position(trade_id: str, exit_price: float, exit_reason: str):
+    with PAPER_ACCOUNT_LOCK:
+        return _close_paper_position_locked(trade_id, exit_price, exit_reason)
+
+
+def _close_paper_position_locked(trade_id: str, exit_price: float, exit_reason: str):
     trade = PAPER_ACCOUNT["positions"].get(trade_id)
     if trade is None:
         return None
@@ -961,12 +975,12 @@ def paper_monitor_status():
 
 class PaperOpenRequest(BaseModel):
     symbol: str = Field(min_length=2, max_length=24)
-    entry: float = Field(gt=0)
-    stop: float = Field(gt=0)
-    target: float = Field(gt=0)
+    entry: float = Field(gt=0, allow_inf_nan=False)
+    stop: float = Field(gt=0, allow_inf_nan=False)
+    target: float = Field(gt=0, allow_inf_nan=False)
 
 class PaperCloseRequest(BaseModel):
-    exit_price: float = Field(gt=0)
+    exit_price: float = Field(gt=0, allow_inf_nan=False)
 
 @app.get("/paper/account")
 def paper_account():
@@ -1003,6 +1017,11 @@ def paper_journal():
 
 @app.post("/paper/open")
 def paper_open(request: PaperOpenRequest):
+    with PAPER_ACCOUNT_LOCK:
+        return _paper_open_locked(request)
+
+
+def _paper_open_locked(request: PaperOpenRequest):
     symbol = request.symbol.strip().upper()
     if not all(ch.isalnum() or ch == '_' for ch in symbol) or len(symbol) > 24:
         raise HTTPException(status_code=400, detail="نماد نامعتبر است.")
@@ -1096,6 +1115,11 @@ def paper_open(request: PaperOpenRequest):
 
 @app.post("/paper/close/{trade_id}")
 def paper_close(trade_id: str, request: PaperCloseRequest):
+    with PAPER_ACCOUNT_LOCK:
+        return _paper_close_locked(trade_id, request)
+
+
+def _paper_close_locked(trade_id: str, request: PaperCloseRequest):
     trade = PAPER_ACCOUNT["positions"].get(trade_id)
     if trade is None:
         raise HTTPException(status_code=404, detail="معامله باز با این شناسه پیدا نشد.")
