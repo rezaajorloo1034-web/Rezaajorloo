@@ -1,12 +1,15 @@
 import asyncio
 import os
+import math
+import threading
+import hmac
 from datetime import datetime, timezone
 from typing import Any
 
 import psycopg
 from psycopg.types.json import Jsonb
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Header, Depends
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from .config import settings
@@ -35,6 +38,28 @@ MAX_TIMEFRAME_SKEW_SECONDS = 900
 PRESSURE_HISTORY_WINDOW_SECONDS = 900
 PRESSURE_HISTORY_MAX_SAMPLES = 5
 ORDERBOOK_PRESSURE_HISTORY: dict[str, list[dict[str, Any]]] = {}
+PAPER_ACCOUNT_LOCK = threading.RLock()
+PAPER_RISK_SAFETY_FACTOR = 0.90
+PAPER_MAX_POSITION_EXPOSURE_PERCENT = 25.0
+PAPER_FEE_PERCENT_PER_SIDE = 0.25
+PAPER_SLIPPAGE_BUFFER_PERCENT_ROUND_TRIP = 0.10
+PAPER_API_TOKEN = os.getenv("PAPER_API_TOKEN", "").strip()
+
+
+def require_paper_api_token(authorization: str | None = Header(default=None)):
+    if not PAPER_API_TOKEN:
+        raise HTTPException(
+            status_code=503,
+            detail="برای فعال‌کردن عملیات تغییردهنده حساب آزمایشی، PAPER_API_TOKEN باید در محیط سرویس تنظیم شود.",
+        )
+    scheme, separator, supplied_token = (authorization or "").partition(" ")
+    if (
+        not separator
+        or scheme.lower() != "bearer"
+        or not hmac.compare_digest(supplied_token, PAPER_API_TOKEN)
+    ):
+        raise HTTPException(status_code=401, detail="توکن دسترسی حساب آزمایشی معتبر نیست.")
+
 
 
 def _record_orderbook_pressure(symbol: str, pressure: str, observed_at: int) -> dict[str, Any]:
@@ -78,9 +103,9 @@ def _timeframe_snapshot_freshness(resolution: str, now_ts: int, latest_close_tim
     }
 
 class SizingRequest(BaseModel):
-    entry: float = Field(gt=0)
-    stop: float = Field(gt=0)
-    capital_toman: float = Field(gt=0)
+    entry: float = Field(gt=0, allow_inf_nan=False)
+    stop: float = Field(gt=0, allow_inf_nan=False)
+    capital_toman: float = Field(gt=0, allow_inf_nan=False)
 
 @app.get("/health")
 def health():
@@ -95,6 +120,10 @@ def risk_limits():
         "max_open_risk_toman": settings.max_open_risk_toman,
         "max_daily_loss_toman": settings.max_daily_loss_toman,
         "max_open_positions": settings.max_open_positions,
+        "risk_safety_factor": PAPER_RISK_SAFETY_FACTOR,
+        "max_position_exposure_percent": PAPER_MAX_POSITION_EXPOSURE_PERCENT,
+        "fee_percent_per_side_assumed": PAPER_FEE_PERCENT_PER_SIDE,
+        "slippage_buffer_percent_round_trip_assumed": PAPER_SLIPPAGE_BUFFER_PERCENT_ROUND_TRIP,
         "live_trading_enabled": False,
     }
 
@@ -310,7 +339,9 @@ async def scan_nobitex_opportunities(
     max_position_exposure_percent = 25.0
     max_position_value_toman = cash_available * (max_position_exposure_percent / 100.0)
     remaining_open_risk = max(0.0, float(settings.max_open_risk_toman) - current_open_risk)
-    available_risk_budget = min(float(settings.max_risk_per_trade_toman), remaining_open_risk)
+    daily_realized_loss = _paper_daily_realized_loss_toman()
+    remaining_daily_risk = max(0.0, float(settings.max_daily_loss_toman) - daily_realized_loss - current_open_risk)
+    available_risk_budget = min(float(settings.max_risk_per_trade_toman), remaining_open_risk, remaining_daily_risk)
     open_slots_remaining = max(0, int(settings.max_open_positions) - len(open_positions))
     open_symbols = {str(p.get("symbol", "")).upper() for p in open_positions}
 
@@ -530,27 +561,34 @@ async def scan_nobitex_opportunities(
     ))
     technical_status_counts = {
         "both_timeframes_analyzed": 0,
-        "no_confirmed_setup": 0,
         "invalid_data": 0,
         "insufficient_data": 0,
         "unavailable": 0,
+        "not_analyzed": 0,
     }
-    for item in ranked:
+    technical_classification_counts: dict[str, int] = {}
+    technical_items = [item for item in ranked if item.get("technical_analysis")]
+    for item in technical_items:
         analyses = item.get("technical_analysis") or {}
         statuses = [
             (analyses.get("5m") or {}).get("status"),
             (analyses.get("15m") or {}).get("status"),
         ]
-        if statuses == ["analyzed", "analyzed"]:
-            technical_status_counts["both_timeframes_analyzed"] += 1
-        if item.get("classification") == "no_confirmed_setup":
-            technical_status_counts["no_confirmed_setup"] += 1
         if "invalid_data" in statuses:
-            technical_status_counts["invalid_data"] += 1
-        if "insufficient_data" in statuses:
-            technical_status_counts["insufficient_data"] += 1
-        if "unavailable" in statuses:
-            technical_status_counts["unavailable"] += 1
+            bucket = "invalid_data"
+        elif "insufficient_data" in statuses:
+            bucket = "insufficient_data"
+        elif "unavailable" in statuses:
+            bucket = "unavailable"
+        elif statuses == ["analyzed", "analyzed"]:
+            bucket = "both_timeframes_analyzed"
+        else:
+            bucket = "not_analyzed"
+        technical_status_counts[bucket] += 1
+        classification = str(item.get("classification") or "unclassified")
+        technical_classification_counts[classification] = (
+            technical_classification_counts.get(classification, 0) + 1
+        )
     confirmed_count = sum(
         1 for item in ranked if item.get("classification") == "multi_timeframe_watch_long"
     )
@@ -563,6 +601,8 @@ async def scan_nobitex_opportunities(
         "orderbook_shortlist_count": len(shortlist),
         "technical_analysis_count": len(technical_targets),
         "technical_status_counts": technical_status_counts,
+        "technical_classification_counts": technical_classification_counts,
+        "technical_status_counts_are_exclusive": True,
         "pressure_history_policy": {
             "window_seconds": PRESSURE_HISTORY_WINDOW_SECONDS,
             "required_consecutive_buy_scans_for_priority": 3,
@@ -574,6 +614,8 @@ async def scan_nobitex_opportunities(
         "confirmed_multi_timeframe_watch_count": confirmed_count,
         "paper_account_capacity": {
             "cash_available_toman": round(cash_available, 2),
+            "daily_realized_loss_toman": round(daily_realized_loss, 2),
+            "remaining_daily_risk_budget_toman": round(remaining_daily_risk, 2),
             "current_open_risk_toman": round(current_open_risk, 2),
             "remaining_open_risk_budget_toman": round(remaining_open_risk, 2),
             "per_trade_risk_budget_available_toman": round(available_risk_budget, 2),
@@ -707,6 +749,32 @@ PAPER_ACCOUNT = {
 PAPER_STORAGE_MODE = "memory_fallback"
 
 
+def _paper_daily_realized_loss_toman(now: datetime | None = None) -> float:
+    """Conservative sum of realized losses closed on the current UTC date."""
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    current_date = current.astimezone(timezone.utc).date()
+    loss = 0.0
+    for trade in PAPER_ACCOUNT["journal"]:
+        closed_at = trade.get("closed_at")
+        if not closed_at:
+            continue
+        try:
+            closed = datetime.fromisoformat(str(closed_at).replace("Z", "+00:00"))
+            if closed.tzinfo is None:
+                closed = closed.replace(tzinfo=timezone.utc)
+            if closed.astimezone(timezone.utc).date() == current_date:
+                loss += max(0.0, -float(trade.get("realized_pnl_toman", 0.0)))
+        except (TypeError, ValueError):
+            continue
+    return round(loss, 2)
+
+
+def _paper_open_risk_toman() -> float:
+    return sum(float(p.get("planned_loss_toman", 0.0)) for p in PAPER_ACCOUNT["positions"].values())
+
+
 def _db_connect():
     if not DATABASE_URL:
         return None
@@ -816,20 +884,38 @@ PAPER_MONITOR_TASK = None
 
 
 def _close_paper_position(trade_id: str, exit_price: float, exit_reason: str):
+    with PAPER_ACCOUNT_LOCK:
+        return _close_paper_position_locked(trade_id, exit_price, exit_reason)
+
+
+def _close_paper_position_locked(trade_id: str, exit_price: float, exit_reason: str):
     trade = PAPER_ACCOUNT["positions"].get(trade_id)
     if trade is None:
         return None
     proceeds = trade["quantity"] * exit_price
     pnl = proceeds - trade["position_value_toman"]
+    fee_rate = float(trade.get("fee_percent_per_side", PAPER_FEE_PERCENT_PER_SIDE)) / 100.0
+    slippage_rate = float(trade.get(
+        "slippage_buffer_percent_round_trip",
+        PAPER_SLIPPAGE_BUFFER_PERCENT_ROUND_TRIP,
+    )) / 100.0
+    entry_fee = float(trade.get("entry_fee_toman", 0.0))
+    exit_fee = proceeds * fee_rate
+    slippage_cost = trade["quantity"] * (float(trade["entry"]) + exit_price) * slippage_rate / 2.0
+    pnl = proceeds - trade["position_value_toman"] - entry_fee - exit_fee - slippage_cost
     closed = {
         **trade,
         "exit_price": exit_price,
         "proceeds_toman": round(proceeds, 2),
+        "entry_fee_toman": round(entry_fee, 2),
+        "exit_fee_toman": round(exit_fee, 2),
+        "estimated_slippage_cost_toman": round(slippage_cost, 2),
         "realized_pnl_toman": round(pnl, 2),
+        "closed_at": datetime.now(timezone.utc).isoformat(),
         "exit_reason": exit_reason,
         "status": "closed",
     }
-    PAPER_ACCOUNT["cash_toman"] += proceeds
+    PAPER_ACCOUNT["cash_toman"] += proceeds - exit_fee - slippage_cost
     del PAPER_ACCOUNT["positions"][trade_id]
     PAPER_ACCOUNT["journal"].append(closed)
     _persist_paper_account()
@@ -895,6 +981,16 @@ async def stop_paper_monitor():
         PAPER_MONITOR_TASK = None
 
 
+@app.get("/paper/security/status")
+def paper_security_status():
+    return {
+        "paper_mutations_enabled": bool(PAPER_API_TOKEN),
+        "authentication": "bearer_token_required",
+        "live_trading_enabled": False,
+        "message": "اگر PAPER_API_TOKEN تنظیم نشده باشد، باز و بسته کردن معامله آزمایشی مسدود است.",
+    }
+
+
 @app.get("/paper/monitor/status")
 def paper_monitor_status():
     return {
@@ -907,18 +1003,20 @@ def paper_monitor_status():
 
 class PaperOpenRequest(BaseModel):
     symbol: str = Field(min_length=2, max_length=24)
-    entry: float = Field(gt=0)
-    stop: float = Field(gt=0)
-    target: float = Field(gt=0)
+    entry: float = Field(gt=0, allow_inf_nan=False)
+    stop: float = Field(gt=0, allow_inf_nan=False)
+    target: float = Field(gt=0, allow_inf_nan=False)
 
 class PaperCloseRequest(BaseModel):
-    exit_price: float = Field(gt=0)
+    exit_price: float = Field(gt=0, allow_inf_nan=False)
 
 @app.get("/paper/account")
 def paper_account():
     positions = list(PAPER_ACCOUNT["positions"].values())
     invested = sum(p["position_value_toman"] for p in positions)
     open_risk = sum(p["planned_loss_toman"] for p in positions)
+    daily_loss = _paper_daily_realized_loss_toman()
+    remaining_daily_risk = max(0.0, float(settings.max_daily_loss_toman) - daily_loss - open_risk)
     return {
         "mode": "paper",
         "starting_capital_toman": PAPER_ACCOUNT["starting_capital_toman"],
@@ -927,6 +1025,10 @@ def paper_account():
         "equity_toman": round(PAPER_ACCOUNT["cash_toman"] + invested, 2),
         "open_position_count": len(positions),
         "open_risk_toman": round(open_risk, 2),
+        "daily_realized_loss_toman": round(daily_loss, 2),
+        "remaining_daily_risk_budget_toman": round(remaining_daily_risk, 2),
+        "risk_safety_factor": PAPER_RISK_SAFETY_FACTOR,
+        "max_position_exposure_percent": PAPER_MAX_POSITION_EXPOSURE_PERCENT,
         "positions": positions,
         "live_trading_enabled": False,
         "persistence": _storage_description(),
@@ -941,8 +1043,13 @@ def paper_journal():
         "live_trading_enabled": False,
     }
 
-@app.post("/paper/open")
+@app.post("/paper/open", dependencies=[Depends(require_paper_api_token)])
 def paper_open(request: PaperOpenRequest):
+    with PAPER_ACCOUNT_LOCK:
+        return _paper_open_locked(request)
+
+
+def _paper_open_locked(request: PaperOpenRequest):
     symbol = request.symbol.strip().upper()
     if not all(ch.isalnum() or ch == '_' for ch in symbol) or len(symbol) > 24:
         raise HTTPException(status_code=400, detail="نماد نامعتبر است.")
@@ -963,23 +1070,45 @@ def paper_open(request: PaperOpenRequest):
     if len(PAPER_ACCOUNT["positions"]) >= settings.max_open_positions:
         raise HTTPException(status_code=400, detail="تعداد موقعیت‌های باز به سقف مجاز رسیده است.")
 
-    risk_per_unit = request.entry - request.stop
-    current_open_risk = sum(p["planned_loss_toman"] for p in PAPER_ACCOUNT["positions"].values())
-    risk_budget = min(
-        float(settings.max_risk_per_trade_toman),
-        max(0.0, float(settings.max_open_risk_toman) - current_open_risk),
-        PAPER_ACCOUNT["cash_toman"],
+    current_open_risk = _paper_open_risk_toman()
+    daily_realized_loss = _paper_daily_realized_loss_toman()
+    remaining_open_risk = max(0.0, float(settings.max_open_risk_toman) - current_open_risk)
+    remaining_daily_risk = max(
+        0.0,
+        float(settings.max_daily_loss_toman) - daily_realized_loss - current_open_risk,
     )
-    if risk_budget <= 0 or PAPER_ACCOUNT["cash_toman"] <= 0:
-        raise HTTPException(status_code=400, detail="بودجه ریسک یا موجودی نقدی کافی نیست.")
+    risk_budget_before_safety = min(
+        float(settings.max_risk_per_trade_toman),
+        remaining_open_risk,
+        remaining_daily_risk,
+    )
+    risk_budget = risk_budget_before_safety * PAPER_RISK_SAFETY_FACTOR
+    fee_rate = PAPER_FEE_PERCENT_PER_SIDE / 100.0
+    slippage_rate = PAPER_SLIPPAGE_BUFFER_PERCENT_ROUND_TRIP / 100.0
+    risk_per_unit_including_costs = (
+        request.entry - request.stop
+        + (request.entry + request.stop) * fee_rate
+        + (request.entry + request.stop) * slippage_rate / 2.0
+    )
+    cash_available = float(PAPER_ACCOUNT["cash_toman"])
+    max_position_value = cash_available * PAPER_MAX_POSITION_EXPOSURE_PERCENT / 100.0
+    if risk_budget <= 0 or cash_available <= 0:
+        raise HTTPException(status_code=400, detail="سقف زیان روزانه/ریسک باز یا موجودی نقدی اجازه معامله جدید نمی‌دهد.")
 
-    quantity_by_risk = risk_budget / risk_per_unit
-    quantity_by_cash = PAPER_ACCOUNT["cash_toman"] / request.entry
-    quantity = min(quantity_by_risk, quantity_by_cash)
+    quantity_by_risk = risk_budget / risk_per_unit_including_costs
+    quantity_by_cash = cash_available / (request.entry * (1.0 + fee_rate))
+    quantity_by_exposure = max_position_value / request.entry
+    quantity = min(quantity_by_risk, quantity_by_cash, quantity_by_exposure)
+    quantity = math.floor(quantity * 10_000_000_000) / 10_000_000_000
     position_value = quantity * request.entry
-    planned_loss = quantity * risk_per_unit
+    entry_fee = position_value * fee_rate
+    planned_loss = quantity * risk_per_unit_including_costs
     if quantity <= 0 or position_value <= 0:
-        raise HTTPException(status_code=400, detail="اندازه موقعیت قابل محاسبه نیست.")
+        raise HTTPException(status_code=400, detail="اندازه موقعیت با محدودیت‌های ریسک و نقدینگی قابل محاسبه نیست.")
+    if position_value > max_position_value + 0.01 or position_value + entry_fee > cash_available + 0.01:
+        raise HTTPException(status_code=400, detail="حجم پس از گرد کردن از سقف مواجهه یا نقدینگی عبور می‌کند.")
+    if planned_loss > risk_budget + 0.01:
+        raise HTTPException(status_code=400, detail="زیان برنامه‌ریزی‌شده از بودجه ریسک مجاز بیشتر است.")
 
     trade_id = str(PAPER_ACCOUNT["next_trade_id"])
     PAPER_ACCOUNT["next_trade_id"] += 1
@@ -990,24 +1119,35 @@ def paper_open(request: PaperOpenRequest):
         "entry": request.entry,
         "stop": request.stop,
         "target": request.target,
-        "quantity": round(quantity, 10),
+        "quantity": quantity,
         "position_value_toman": round(position_value, 2),
         "planned_loss_toman": round(planned_loss, 2),
+        "risk_budget_before_safety_toman": round(risk_budget_before_safety, 2),
+        "risk_safety_factor": PAPER_RISK_SAFETY_FACTOR,
+        "fee_percent_per_side": PAPER_FEE_PERCENT_PER_SIDE,
+        "slippage_buffer_percent_round_trip": PAPER_SLIPPAGE_BUFFER_PERCENT_ROUND_TRIP,
+        "entry_fee_toman": round(entry_fee, 2),
+        "opened_at": datetime.now(timezone.utc).isoformat(),
         "status": "open",
     }
-    PAPER_ACCOUNT["cash_toman"] -= position_value
+    PAPER_ACCOUNT["cash_toman"] -= position_value + entry_fee
     PAPER_ACCOUNT["positions"][trade_id] = trade
     _persist_paper_account()
     return {
         "opened": True,
         "trade": trade,
         "cash_remaining_toman": round(PAPER_ACCOUNT["cash_toman"], 2),
-        "message": "معامله فقط در حساب آزمایشی ثبت شد؛ هیچ سفارشی به صرافی ارسال نشده است.",
+        "message": "معامله فقط در حساب آزمایشی ثبت شد؛ محدودیت ریسک، ضریب ایمنی، سقف مواجهه و هزینه تخمینی لحاظ شده‌اند. هیچ سفارشی به صرافی ارسال نشده است.",
         "live_trading_enabled": False,
     }
 
-@app.post("/paper/close/{trade_id}")
+@app.post("/paper/close/{trade_id}", dependencies=[Depends(require_paper_api_token)])
 def paper_close(trade_id: str, request: PaperCloseRequest):
+    with PAPER_ACCOUNT_LOCK:
+        return _paper_close_locked(trade_id, request)
+
+
+def _paper_close_locked(trade_id: str, request: PaperCloseRequest):
     trade = PAPER_ACCOUNT["positions"].get(trade_id)
     if trade is None:
         raise HTTPException(status_code=404, detail="معامله باز با این شناسه پیدا نشد.")
