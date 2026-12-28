@@ -221,9 +221,19 @@ def analyze_candles(
     price_risk_per_unit = (entry_price - stop) if valid_stop else None
     fee_rate = max(0.0, float(fee_percent_per_side)) / 100.0
     slippage_rate = max(0.0, float(slippage_buffer_percent)) / 100.0
+    # Fees apply on entry and exit. The round-trip slippage allowance is split
+    # across both sides so it is not accidentally treated as a one-sided fee.
+    estimated_fee_cost_per_unit = (
+        (entry_price + stop) * fee_rate if valid_stop else None
+    )
+    estimated_slippage_cost_per_unit = (
+        (entry_price + stop) * (slippage_rate / 2.0) if valid_stop else None
+    )
     estimated_cost_per_unit = (
-        entry_price * fee_rate + stop * fee_rate + entry_price * slippage_rate
-        if valid_stop else None
+        estimated_fee_cost_per_unit + estimated_slippage_cost_per_unit
+        if estimated_fee_cost_per_unit is not None
+        and estimated_slippage_cost_per_unit is not None
+        else None
     )
     total_risk_per_unit = (
         price_risk_per_unit + estimated_cost_per_unit
@@ -255,8 +265,22 @@ def analyze_candles(
         if value is not None
     ]
     quantity = min(quantity_limits) if quantity_limits and risk_limited_quantity is not None else None
-    # Round down, never up, so displayed exposure and risk cannot exceed their caps.
-    quantity = (int(quantity * 10_000_000_000) / 10_000_000_000) if quantity is not None else None
+    # Round down, then verify every cap against the unrounded calculations.
+    # A tiny safety decrement handles binary-float boundary cases conservatively.
+    if quantity is not None:
+        quantity = max(0.0, int(quantity * 10_000_000_000) / 10_000_000_000)
+        while quantity > 0:
+            rounded_position_value = quantity * entry_price
+            rounded_planned_loss = (
+                quantity * total_risk_per_unit if total_risk_per_unit is not None else float("inf")
+            )
+            if (
+                (available_cash_toman is None or rounded_position_value <= max(0.0, available_cash_toman))
+                and (max_position_value_toman is None or rounded_position_value <= max(0.0, max_position_value_toman))
+                and rounded_planned_loss <= effective_risk_budget
+            ):
+                break
+            quantity = max(0.0, quantity - 0.0000000001)
     position_value = quantity * entry_price if quantity is not None else None
     price_loss = quantity * price_risk_per_unit if quantity is not None and price_risk_per_unit is not None else None
     cost_buffer = quantity * estimated_cost_per_unit if quantity is not None and estimated_cost_per_unit is not None else None
@@ -301,6 +325,8 @@ def analyze_candles(
         "theoretical_position_value_toman": round(position_value, 2) if setup == "watch_long" and position_value is not None else None,
         "theoretical_price_loss_toman": round(price_loss, 2) if setup == "watch_long" and price_loss is not None else None,
         "theoretical_cost_buffer_toman": round(cost_buffer, 2) if setup == "watch_long" and cost_buffer is not None else None,
+        "estimated_fee_cost_per_unit": round(estimated_fee_cost_per_unit, 10) if setup == "watch_long" and estimated_fee_cost_per_unit is not None else None,
+        "estimated_slippage_cost_per_unit": round(estimated_slippage_cost_per_unit, 10) if setup == "watch_long" and estimated_slippage_cost_per_unit is not None else None,
         "theoretical_planned_loss_toman": round(planned_loss, 2) if setup == "watch_long" and planned_loss is not None else None,
         "position_sizing_status": (
             "no_available_cash_or_risk_budget" if setup == "watch_long" and (quantity is None or quantity <= 0)
