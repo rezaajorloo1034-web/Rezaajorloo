@@ -45,3 +45,33 @@ def test_analyze_orderbook_handles_zero_total_volume():
     })
     assert result["status"] == "observed"
     assert result["orderbook_imbalance"] is None
+
+
+from app.scanner import analyze_candles
+
+
+def test_analyze_candles_requires_enough_history():
+    result = analyze_candles([{"time": i, "open": 10, "high": 11, "low": 9, "close": 10, "volume": 1} for i in range(20)])
+    assert result["status"] == "insufficient_history"
+    assert result["trade_signal"] is None
+
+
+def test_analyze_candles_returns_indicators_without_live_signal():
+    candles = []
+    for i in range(80):
+        close = 100 + i * 0.2 + (2 if i % 4 in (2, 3) else 0)
+        candles.append({
+            "time": 1_700_000_000 + i * 3600,
+            "open": close - 0.1,
+            "high": close + 1,
+            "low": close - 1,
+            "close": close,
+            "volume": 100 + (20 if i == 79 else 0),
+        })
+    result = analyze_candles(candles)
+    assert result["status"] == "analyzed"
+    assert result["ema20"] > 0
+    assert result["ema50"] > 0
+    assert result["rsi14"] is not None
+    assert result["atr14"] > 0
+    assert result["trade_signal"] is None
