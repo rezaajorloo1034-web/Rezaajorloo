@@ -137,7 +137,7 @@ def analyze_candles(
     available_risk_budget_toman: float | None = None,
     entry_price_override: float | None = None,
     max_position_value_toman: float | None = None,
-    fee_percent_per_side: float = 0.2,
+    fee_percent_per_side: float = 0.25,
     slippage_buffer_percent: float = 0.1,
 ) -> dict[str, Any]:
     """Technical snapshot from chronological OHLCV candles; never emits an execution order."""
