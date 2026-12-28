@@ -289,10 +289,37 @@ def analyze_candles(
         score = min(score, 50)
 
     setup = "watch_long" if bullish_trend and rsi14 is not None and 50 <= rsi14 <= 70 and score >= 60 else "no_setup"
-    entry_price = float(entry_price_override) if entry_price_override is not None else last_close
+    try:
+        entry_price = float(entry_price_override) if entry_price_override is not None else last_close
+    except (TypeError, ValueError, OverflowError):
+        return {
+            "status": "invalid_data",
+            "trade_signal": None,
+            "data_quality_flags": ["invalid_entry_reference"],
+            "message": "قیمت مرجع ورود عددی معتبر نیست؛ این تایم‌فریم از بررسی کنار گذاشته شد.",
+        }
+    if not isfinite(entry_price) or entry_price <= 0:
+        return {
+            "status": "invalid_data",
+            "trade_signal": None,
+            "data_quality_flags": ["invalid_entry_reference"],
+            "message": "قیمت مرجع ورود باید مثبت و متناهی باشد؛ این تایم‌فریم از بررسی کنار گذاشته شد.",
+        }
     stop = last_close - (1.5 * atr14) if atr14 is not None else None
     target = entry_price + (3.0 * atr14) if atr14 is not None else None
-    valid_stop = stop is not None and stop > 0 and entry_price > stop
+    valid_price_order = (
+        stop is not None and target is not None
+        and isfinite(stop) and isfinite(target)
+        and 0 < stop < entry_price < target
+    )
+    if not valid_price_order:
+        return {
+            "status": "invalid_data",
+            "trade_signal": None,
+            "data_quality_flags": ["invalid_long_price_order"],
+            "message": "ترتیب قیمت‌ها برای موقعیت خرید معتبر نیست؛ باید حد ضرر < ورود < حد سود باشد. این تایم‌فریم رد شد.",
+        }
+    valid_stop = True
     price_risk_per_unit = (entry_price - stop) if valid_stop else None
     fee_rate = max(0.0, float(fee_percent_per_side)) / 100.0
     slippage_rate = max(0.0, float(slippage_buffer_percent)) / 100.0
