@@ -139,6 +139,8 @@ def analyze_candles(
     max_position_value_toman: float | None = None,
     fee_percent_per_side: float = 0.25,
     slippage_buffer_percent: float = 0.1,
+    expected_interval_seconds: int | None = None,
+    risk_safety_factor: float = 1.0,
 ) -> dict[str, Any]:
     """Technical snapshot from chronological OHLCV candles; never emits an execution order."""
     if len(candles) < 55:
@@ -150,6 +152,7 @@ def analyze_candles(
         }
 
     try:
+        opens = [float(item["open"]) for item in candles]
         closes = [float(item["close"]) for item in candles]
         highs = [float(item["high"]) for item in candles]
         lows = [float(item["low"]) for item in candles]
@@ -158,16 +161,26 @@ def analyze_candles(
     except (KeyError, TypeError, ValueError, OverflowError):
         return {"status": "invalid_data", "trade_signal": None, "message": "ساختار کندل‌ها معتبر نیست."}
 
-    if any(not isfinite(value) for value in closes + highs + lows + volumes):
+    if any(not isfinite(value) for value in opens + closes + highs + lows + volumes):
         return {"status": "invalid_data", "trade_signal": None, "message": "کندل شامل مقدار غیرمتناهی است."}
     if any(timestamp <= 0 for timestamp in times):
         return {"status": "invalid_data", "trade_signal": None, "message": "زمان کندل باید مثبت باشد."}
     if any(later <= earlier for earlier, later in zip(times, times[1:])):
         return {"status": "invalid_data", "trade_signal": None, "message": "زمان کندل‌ها باید یکتا و به‌ترتیب صعودی باشد؛ داده تکراری یا نامرتب رد شد."}
-    if any(value <= 0 for value in closes + highs + lows) or any(value < 0 for value in volumes):
-        return {"status": "invalid_data", "trade_signal": None, "message": "قیمت‌ها باید مثبت و حجم‌ها نامنفی باشند."}
-    if any(high < low for high, low in zip(highs, lows)):
-        return {"status": "invalid_data", "trade_signal": None, "message": "بیشینه کندل نمی‌تواند کمتر از کمینه باشد."}
+    if any(value <= 0 for value in opens + closes + highs + lows) or any(value < 0 for value in volumes):
+        return {"status": "invalid_data", "trade_signal": None, "message": "قیمت‌های OHLC باید مثبت و حجم‌ها نامنفی باشند."}
+    if any(high < low or high < max(open_price, close) or low > min(open_price, close)
+           for open_price, high, low, close in zip(opens, highs, lows, closes)):
+        return {"status": "invalid_data", "trade_signal": None, "message": "ساختار OHLC ناسازگار است؛ باز و بسته‌شدن باید داخل بازه کمینه و بیشینه باشند."}
+    if expected_interval_seconds is not None:
+        if expected_interval_seconds <= 0:
+            return {"status": "invalid_data", "trade_signal": None, "message": "بازه زمانی کندل نامعتبر است."}
+        if any(timestamp % expected_interval_seconds != 0 for timestamp in times):
+            return {"status": "invalid_data", "trade_signal": None, "message": "زمان شروع کندل با مرز بازه زمانی مورد انتظار هم‌تراز نیست."}
+        if any(later - earlier != expected_interval_seconds for earlier, later in zip(times, times[1:])):
+            return {"status": "invalid_data", "trade_signal": None, "message": "بین کندل‌ها فاصله یا پرش زمانی وجود دارد؛ تحلیل متوقف شد."}
+    if not isfinite(risk_safety_factor) or not 0 < risk_safety_factor <= 1:
+        return {"status": "invalid_data", "trade_signal": None, "message": "ضریب حاشیه اطمینان ریسک باید بیشتر از صفر و حداکثر یک باشد."}
 
     ema20 = _ema(closes[-min(len(closes), 100):], 20)
     ema50 = _ema(closes[-min(len(closes), 200):], 50)
@@ -244,11 +257,12 @@ def analyze_candles(
         if price_risk_per_unit is not None and estimated_cost_per_unit is not None
         else None
     )
-    effective_risk_budget = (
+    risk_budget_before_safety = (
         min(risk_budget_toman, max(0.0, available_risk_budget_toman))
         if available_risk_budget_toman is not None
         else risk_budget_toman
     )
+    effective_risk_budget = risk_budget_before_safety * risk_safety_factor
     risk_limited_quantity = (
         effective_risk_budget / total_risk_per_unit
         if total_risk_per_unit is not None and total_risk_per_unit > 0 and effective_risk_budget > 0
@@ -318,6 +332,9 @@ def analyze_candles(
         "suggested_stop_reference": round(stop, 8) if setup == "watch_long" and stop is not None else None,
         "suggested_target_reference": round(target, 8) if setup == "watch_long" and target is not None else None,
         "risk_budget_toman": round(effective_risk_budget, 2),
+        "risk_budget_before_safety_toman": round(risk_budget_before_safety, 2),
+        "risk_safety_factor": round(risk_safety_factor, 4),
+        "risk_safety_buffer_percent": round((1.0 - risk_safety_factor) * 100.0, 2),
         "available_cash_toman": round(available_cash_toman, 2) if available_cash_toman is not None else None,
         "max_position_value_toman": round(max_position_value_toman, 2) if max_position_value_toman is not None else None,
         "fee_percent_per_side": round(float(fee_percent_per_side), 5),
@@ -345,3 +362,28 @@ def analyze_candles(
         "trade_signal": None,
         "message": "حجم نظری با بهترین قیمت فروش دفتر سفارش، سقف مواجهه سرمایه و برآورد کارمزد و لغزش محاسبه شده است؛ این مقادیر تضمین اجرای واقعی یا سقف زیان قطعی نیستند. هیچ سفارش واقعی ارسال نمی‌شود.",
     }
+
+
+
+def score_opportunity(
+    five_min: dict[str, Any],
+    fifteen_min: dict[str, Any],
+    pressure: str | None,
+    estimated_total_cost_percent: float,
+) -> tuple[float | None, str, str]:
+    """Score a two-timeframe candidate; sell-side pressure is a hard confirmation veto."""
+    both_analyzed = five_min.get("status") == "analyzed" and fifteen_min.get("status") == "analyzed"
+    if not both_analyzed:
+        return None, "technical_data_unavailable", "داده تکنیکال ناکافی یا قدیمی؛ امتیاز معتبر صادر نشد"
+    both_bullish = five_min.get("setup") == "watch_long" and fifteen_min.get("setup") == "watch_long"
+    pressure_adjustment = 3 if pressure == "buy_side" else (-15 if pressure == "sell_side" else 0)
+    cost_penalty = min(max(0.0, float(estimated_total_cost_percent or 0.0)) * 5, 10)
+    raw_score = (int(five_min.get("technical_score") or 0) + int(fifteen_min.get("technical_score") or 0)) / 2
+    score = round(max(0.0, min(100.0, raw_score + pressure_adjustment - cost_penalty)), 2)
+    if both_bullish and pressure == "sell_side":
+        return score, "orderbook_conflict_watch_only", "تأیید تکنیکال صعودی است اما فشار فروش دفتر سفارش مانع تأیید نهایی است"
+    if both_bullish:
+        return score, "multi_timeframe_watch_long", "هم‌جهتی صعودی ۵ و ۱۵ دقیقه و نبود فشار فروش؛ فقط نامزد بررسی"
+    if five_min.get("setup") == "watch_long" or fifteen_min.get("setup") == "watch_long":
+        return score, "timeframe_conflict_watch_only", "ناهم‌جهتی تایم‌فریم‌ها؛ فقط زیرنظر"
+    return score, "no_confirmed_setup", "شرایط ورود هم‌زمان تأیید نشد"
