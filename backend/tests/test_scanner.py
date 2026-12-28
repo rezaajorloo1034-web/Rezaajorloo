@@ -306,6 +306,31 @@ def test_sell_side_pressure_is_a_hard_veto_for_bullish_confirmation():
 
 
 
+def test_analyze_candles_rejects_extreme_volume_ratio_outlier():
+    candles = _bullish_candles_for_sizing_test()
+    for candle in candles[-21:-1]:
+        candle["volume"] = 0.000001
+    candles[-1]["volume"] = 100
+
+    result = analyze_candles(candles)
+
+    assert result["status"] == "insufficient_data"
+    assert result["trade_signal"] is None
+    assert "extreme_volume_ratio" in result["data_quality_flags"]
+
+
+def test_entry_price_alignment_rejects_large_candle_to_ask_gap():
+    from app.scanner import check_entry_price_alignment
+
+    aligned = check_entry_price_alignment(1000, 10, 1006)
+    divergent = check_entry_price_alignment(1000, 10, 1012)
+
+    assert aligned["is_aligned"] is True
+    assert divergent["is_aligned"] is False
+    assert divergent["status"] == "price_divergence"
+    assert divergent["deviation_percent"] == 1.2
+
+
 def test_score_opportunity_rejects_unavailable_timeframe_data():
     from app.scanner import score_opportunity
 
