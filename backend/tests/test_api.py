@@ -29,3 +29,15 @@ def test_invalid_sizing_request_is_rejected():
         "capital_toman": 1_000_000,
     })
     assert response.status_code == 400
+
+
+
+def test_opportunity_scanner_defaults_to_40_symbols_and_caps_at_40():
+    schema = app.openapi()
+    params = schema["paths"]["/scan/nobitex/opportunities"]["get"]["parameters"]
+    by_name = {item["name"]: item for item in params}
+
+    assert by_name["limit"]["schema"]["default"] == 40
+    assert by_name["limit"]["schema"]["maximum"] == 40
+    assert by_name["candle_limit"]["schema"]["default"] == 40
+    assert by_name["candle_limit"]["schema"]["maximum"] == 40
