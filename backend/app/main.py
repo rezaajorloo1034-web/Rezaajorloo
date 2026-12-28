@@ -237,6 +237,15 @@ async def scan_nobitex_opportunities(
     semaphore = asyncio.Semaphore(3)
     timeframe_seconds = {"5": 300, "15": 900}
 
+    # Each scanner result is an independent alternative against current paper capacity.
+    open_positions = list(PAPER_ACCOUNT["positions"].values())
+    current_open_risk = sum(float(p.get("planned_loss_toman", 0.0)) for p in open_positions)
+    cash_available = max(0.0, float(PAPER_ACCOUNT["cash_toman"]))
+    remaining_open_risk = max(0.0, float(settings.max_open_risk_toman) - current_open_risk)
+    available_risk_budget = min(float(settings.max_risk_per_trade_toman), remaining_open_risk)
+    open_slots_remaining = max(0, int(settings.max_open_positions) - len(open_positions))
+    open_symbols = {str(p.get("symbol", "")).upper() for p in open_positions}
+
     async def fetch_closed_history(symbol: str, resolution: str):
         async with semaphore:
             candles = await get_nobitex_ohlc_history(symbol, resolution, countback)
@@ -255,10 +264,15 @@ async def scan_nobitex_opportunities(
             raise ValueError("آخرین کندل بسته‌شده بیش از سه بازه زمانی قدیمی است.")
         return closed, latest_close_time
 
-    async def inspect_timeframe(symbol: str, resolution: str):
+    async def inspect_timeframe(symbol: str, resolution: str, candidate_cash: float):
         try:
             candles, latest_close_time = await fetch_closed_history(symbol, resolution)
-            analysis = analyze_candles(candles, settings.max_risk_per_trade_toman)
+            analysis = analyze_candles(
+                candles,
+                settings.max_risk_per_trade_toman,
+                available_cash_toman=candidate_cash,
+                available_risk_budget_toman=available_risk_budget,
+            )
             analysis["latest_closed_candle_time"] = latest_close_time
             analysis["resolution"] = resolution
             return analysis
@@ -272,9 +286,25 @@ async def scan_nobitex_opportunities(
 
     async def inspect_candidate(item):
         symbol = item["symbol"]
+        symbol_already_open = symbol.upper() in open_symbols
+        sizing_blocked_reason = (
+            "symbol_already_open" if symbol_already_open
+            else "maximum_open_positions_reached" if open_slots_remaining <= 0
+            else None
+        )
+        candidate_cash = cash_available if sizing_blocked_reason is None else 0.0
+        item["position_sizing_context"] = {
+            "cash_available_toman": round(cash_available, 2),
+            "available_risk_budget_toman": round(available_risk_budget, 2),
+            "open_position_count": len(open_positions),
+            "open_position_slots_remaining": open_slots_remaining,
+            "symbol_already_open": symbol_already_open,
+            "sizing_blocked_reason": sizing_blocked_reason,
+            "note": "هر نماد یک گزینه مستقل است؛ حجم همه نتایج را نمی‌توان هم‌زمان با کل موجودی اجرا کرد.",
+        }
         five_min, fifteen_min = await asyncio.gather(
-            inspect_timeframe(symbol, "5"),
-            inspect_timeframe(symbol, "15"),
+            inspect_timeframe(symbol, "5", candidate_cash),
+            inspect_timeframe(symbol, "15", candidate_cash),
         )
         item["technical_analysis"] = {"5m": five_min, "15m": fifteen_min}
         both_analyzed = (
@@ -340,6 +370,15 @@ async def scan_nobitex_opportunities(
         "timeframes": ["5", "15"],
         "candle_count_requested_per_timeframe": countback,
         "confirmed_multi_timeframe_watch_count": confirmed_count,
+        "paper_account_capacity": {
+            "cash_available_toman": round(cash_available, 2),
+            "current_open_risk_toman": round(current_open_risk, 2),
+            "remaining_open_risk_budget_toman": round(remaining_open_risk, 2),
+            "per_trade_risk_budget_available_toman": round(available_risk_budget, 2),
+            "open_position_count": len(open_positions),
+            "open_position_slots_remaining": open_slots_remaining,
+            "sizing_basis": "هر نتیجه به‌صورت یک فرصت مستقل و با ظرفیت فعلی حساب محاسبه شده است؛ نتایج قابل جمع‌کردن نیستند.",
+        },
         "filters": {
             "max_spread_percent": max_spread_percent,
             "min_side_notional_top10": min_side_notional,
