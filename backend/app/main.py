@@ -31,6 +31,37 @@ app = FastAPI(
 # to an older common timestamp. Confirmation also checks the timestamp skew.
 TIMEFRAME_MAX_AGE_INTERVALS = {"5": 2, "15": 1}
 MAX_TIMEFRAME_SKEW_SECONDS = 900
+PRESSURE_HISTORY_WINDOW_SECONDS = 900
+PRESSURE_HISTORY_MAX_SAMPLES = 5
+ORDERBOOK_PRESSURE_HISTORY: dict[str, list[dict[str, Any]]] = {}
+
+
+def _record_orderbook_pressure(symbol: str, pressure: str, observed_at: int) -> dict[str, Any]:
+    """Track recent order-book pressure in process memory; persistence is intentionally advisory."""
+    key = symbol.upper()
+    samples = [
+        sample for sample in ORDERBOOK_PRESSURE_HISTORY.get(key, [])
+        if 0 <= observed_at - int(sample["timestamp"]) <= PRESSURE_HISTORY_WINDOW_SECONDS
+    ]
+    if samples and int(samples[-1]["timestamp"]) == observed_at:
+        samples[-1]["pressure"] = pressure
+    else:
+        samples.append({"timestamp": observed_at, "pressure": pressure})
+    samples = samples[-PRESSURE_HISTORY_MAX_SAMPLES:]
+    ORDERBOOK_PRESSURE_HISTORY[key] = samples
+    consecutive_buy_scans = 0
+    for sample in reversed(samples):
+        if sample["pressure"] != "buy_side":
+            break
+        consecutive_buy_scans += 1
+    return {
+        "sample_count": len(samples),
+        "buy_side_sample_count": sum(1 for sample in samples if sample["pressure"] == "buy_side"),
+        "consecutive_buy_scans": consecutive_buy_scans,
+        "persistent_buy_pressure": consecutive_buy_scans >= 3,
+        "window_seconds": PRESSURE_HISTORY_WINDOW_SECONDS,
+        "storage": "process_memory",
+    }
 
 
 def _timeframe_snapshot_freshness(resolution: str, now_ts: int, latest_close_time: int) -> dict:
@@ -221,8 +252,8 @@ async def scan_nobitex_markets(
 @app.get("/scan/nobitex/opportunities")
 async def scan_nobitex_opportunities(
     quote: str = Query("IRT", description="ارز مظنه: IRT یا USDT"),
-    limit: int = Query(20, ge=1, le=30, description="تعداد نمادهایی که از نظر دفتر سفارش غربال می‌شوند"),
-    candle_limit: int = Query(10, ge=1, le=20, description="حداکثر تعداد نمادهایی که تحلیل دو تایم‌فریم می‌گیرند"),
+    limit: int = Query(40, ge=1, le=50, description="تعداد نمادهایی که از نظر دفتر سفارش غربال می‌شوند"),
+    candle_limit: int = Query(40, ge=1, le=40, description="حداکثر تعداد نمادهایی که تحلیل دو تایم‌فریم می‌گیرند"),
     countback: int = Query(120, ge=55, le=300, description="تعداد کندل‌های درخواستی برای هر تایم‌فریم"),
     max_spread_percent: float = Query(0.5, ge=0, le=10),
     min_side_notional: float = Query(0, ge=0),
@@ -254,10 +285,15 @@ async def scan_nobitex_opportunities(
         item["estimated_total_cost_percent"] = round(
             spread + round_trip_fee + slippage_buffer_percent, 8
         )
+        item["pressure_persistence"] = _record_orderbook_pressure(
+            symbol, item.get("orderbook_pressure", "balanced"),
+            int(datetime.now(timezone.utc).timestamp()),
+        )
         if spread <= max_spread_percent and depth >= min_side_notional:
             candidates.append(item)
 
     candidates.sort(key=lambda item: (
+        not item.get("pressure_persistence", {}).get("persistent_buy_pressure", False),
         item["estimated_total_cost_percent"],
         -float(item.get("min_side_notional_top10") or 0),
     ))
@@ -278,8 +314,16 @@ async def scan_nobitex_opportunities(
     open_symbols = {str(p.get("symbol", "")).upper() for p in open_positions}
 
     async def fetch_closed_history(symbol: str, resolution: str):
-        async with semaphore:
-            candles = await get_nobitex_ohlc_history(symbol, resolution, countback)
+        # Retry transient exchange/network failures twice; malformed candle data is not retried.
+        for attempt in range(3):
+            try:
+                async with semaphore:
+                    candles = await get_nobitex_ohlc_history(symbol, resolution, countback)
+                break
+            except NobitexDataError:
+                if attempt >= 2:
+                    raise
+                await asyncio.sleep(0.25 * (attempt + 1))
         interval = timeframe_seconds[resolution]
         now_ts = int(datetime.now(timezone.utc).timestamp())
         # UDF candle timestamps mark candle open; exclude the still-forming candle.
@@ -289,7 +333,7 @@ async def scan_nobitex_opportunities(
         ]
         closed.sort(key=lambda candle: int(candle["time"]))
         if not closed:
-            raise ValueError("هنوز کندل بسته‌شده‌ای برای تحلیل دریافت نشده است.")
+            return [], int(now_ts)
         timestamps = [int(candle["time"]) for candle in closed]
         if any(timestamp % interval != 0 for timestamp in timestamps):
             raise ValueError("زمان شروع یک یا چند کندل با مرز بازه زمانی هم‌تراز نیست.")
@@ -301,8 +345,30 @@ async def scan_nobitex_opportunities(
     async def inspect_timeframe(symbol: str, resolution: str, candidate_cash: float, best_ask: float,
                                 history: tuple[list[dict], int] | Exception, evaluation_time: int):
         try:
+            if isinstance(history, ValueError):
+                return {
+                    "status": "invalid_data",
+                    "trade_signal": None,
+                    "resolution": resolution,
+                    "data_quality_flags": ["invalid_candle_history"],
+                    "message": str(history),
+                }
+            if isinstance(history, NobitexDataError):
+                return {
+                    "status": "unavailable",
+                    "trade_signal": None,
+                    "resolution": resolution,
+                    "data_quality_flags": ["exchange_fetch_failed"],
+                    "message": str(history),
+                }
             if isinstance(history, Exception):
-                raise ValueError(str(history))
+                return {
+                    "status": "unavailable",
+                    "trade_signal": None,
+                    "resolution": resolution,
+                    "data_quality_flags": ["unexpected_fetch_error"],
+                    "message": str(history),
+                }
             interval = timeframe_seconds[resolution]
             candles, latest_close_time = history
             freshness = _timeframe_snapshot_freshness(resolution, evaluation_time, latest_close_time)
@@ -321,7 +387,14 @@ async def scan_nobitex_opportunities(
                     ),
                 }
             if len(candles) < 55:
-                raise ValueError("تاریخچه بسته‌شده برای تحلیل کافی نیست.")
+                return {
+                    "status": "insufficient_data",
+                    "trade_signal": None,
+                    "resolution": resolution,
+                    "candle_count": len(candles),
+                    "data_quality_flags": ["insufficient_closed_history"],
+                    "message": "تاریخچه کندل بسته‌شده برای تحلیل حداقل ۵۵ کندل معتبر نیست.",
+                }
             analysis = analyze_candles(
                 candles,
                 settings.max_risk_per_trade_toman,
@@ -340,8 +413,16 @@ async def scan_nobitex_opportunities(
             analysis["max_snapshot_age_seconds"] = freshness["max_age_seconds"]
             analysis["resolution"] = resolution
             return analysis
-        except (ValueError, NobitexDataError) as exc:
-            return {"status": "unavailable", "trade_signal": None, "resolution": resolution, "message": str(exc)}
+        except NobitexDataError as exc:
+            return {
+                "status": "unavailable", "trade_signal": None, "resolution": resolution,
+                "data_quality_flags": ["exchange_fetch_failed"], "message": str(exc),
+            }
+        except ValueError as exc:
+            return {
+                "status": "invalid_data", "trade_signal": None, "resolution": resolution,
+                "data_quality_flags": ["invalid_candle_history"], "message": str(exc),
+            }
 
     async def inspect_candidate(item):
         symbol = item["symbol"]
@@ -443,8 +524,32 @@ async def scan_nobitex_opportunities(
     ranked = sorted(shortlist, key=lambda item: (
         item.get("opportunity_score") is None,
         -(item.get("opportunity_score") or 0),
+        not item.get("pressure_persistence", {}).get("persistent_buy_pressure", False),
         item.get("estimated_total_cost_percent", float("inf")),
     ))
+    technical_status_counts = {
+        "both_timeframes_analyzed": 0,
+        "no_confirmed_setup": 0,
+        "invalid_data": 0,
+        "insufficient_data": 0,
+        "unavailable": 0,
+    }
+    for item in ranked:
+        analyses = item.get("technical_analysis") or {}
+        statuses = [
+            (analyses.get("5m") or {}).get("status"),
+            (analyses.get("15m") or {}).get("status"),
+        ]
+        if statuses == ["analyzed", "analyzed"]:
+            technical_status_counts["both_timeframes_analyzed"] += 1
+        if item.get("classification") == "no_confirmed_setup":
+            technical_status_counts["no_confirmed_setup"] += 1
+        if "invalid_data" in statuses:
+            technical_status_counts["invalid_data"] += 1
+        if "insufficient_data" in statuses:
+            technical_status_counts["insufficient_data"] += 1
+        if "unavailable" in statuses:
+            technical_status_counts["unavailable"] += 1
     confirmed_count = sum(
         1 for item in ranked if item.get("classification") == "multi_timeframe_watch_long"
     )
@@ -456,6 +561,13 @@ async def scan_nobitex_opportunities(
         "orderbook_candidate_count": len(candidates),
         "orderbook_shortlist_count": len(shortlist),
         "technical_analysis_count": len(technical_targets),
+        "technical_status_counts": technical_status_counts,
+        "pressure_history_policy": {
+            "window_seconds": PRESSURE_HISTORY_WINDOW_SECONDS,
+            "required_consecutive_buy_scans_for_priority": 3,
+            "storage": "process_memory",
+            "note": "این سابقه با راه‌اندازی مجدد سرویس پاک می‌شود و فقط برای اولویت‌بندی است؛ سیگنال ورود نیست.",
+        },
         "timeframes": ["5", "15"],
         "candle_count_requested_per_timeframe": countback,
         "confirmed_multi_timeframe_watch_count": confirmed_count,
@@ -484,14 +596,14 @@ async def scan_nobitex_opportunities(
             "max_position_exposure_percent": max_position_exposure_percent,
             "entry_price_basis": "best_ask",
         },
-        "ranking_method": "غربال دفتر سفارش؛ هر تایم‌فریم با آخرین کندل بسته‌شده خودش و حد تازگی مستقل (۵ دقیقه: ۱۰ دقیقه؛ ۱۵ دقیقه: ۱۵ دقیقه) تحلیل می‌شود؛ اختلاف زمان snapshot حداکثر ۱۵ دقیقه؛ تطبیق قیمت بهترین فروش با بسته‌شدن کندل هر دو تایم‌فریم؛ حذف نسبت حجم بیش از ۲۰ برابر به‌عنوان داده پرت؛ جریمه فشار فروش و هزینه تخمینی. نامزدها فقط برای بررسی‌اند.",
+        "ranking_method": "غربال دفتر سفارش با اولویت فشار خرید پایدار در حداقل ۳ اسکن متوالی؛ تحلیل تا ۴۰ نماد در دو تایم‌فریم؛ تلاش مجدد برای خطاهای موقت دریافت کندل؛ تفکیک داده نامعتبر/ناکافی از نبود setup؛ تطبیق قیمت، تازگی کندل، حذف نسبت حجم بیش از ۲۰ برابر و هزینه تخمینی. سابقه فشار خرید فقط در حافظه فرایند است و سیگنال ورود نیست.",
         "risk_safety_factor": 0.90,
         "risk_safety_buffer_percent": 10.0,
         "results": ranked,
         "trading_mode": "paper",
         "live_trading_enabled": False,
         "timeframe_freshness_policy": {"5m_max_age_seconds": 600, "15m_max_age_seconds": 900, "max_snapshot_skew_seconds": MAX_TIMEFRAME_SKEW_SECONDS, "method": "latest_closed_candle_per_timeframe"},
-        "message": "کندل باز و داده ناقص، نامنظم یا دارای پرش زمانی حذف می‌شود؛ هر تایم‌فریم با آخرین کندل بسته‌شده خودش و حد تازگی مستقل بررسی می‌شود و اختلاف زمانی snapshotها نباید از ۱۵ دقیقه بیشتر باشد. حجم با best_ask، سقف ۲۵ درصدی ارزش موقعیت، هزینه تخمینی و ۱۰ درصد حاشیه اطمینان ریسک محاسبه می‌شود. خروجی سیگنال یا سفارش واقعی نیست.",
+        "message": "تا ۴۰ نماد با دو تایم‌فریم بررسی می‌شوند؛ خطاهای موقت دریافت کندل تا دو بار دوباره امتحان می‌شوند. داده نامعتبر، ناکافی، خطای دریافت و نبود setup جداگانه گزارش می‌شوند. سابقه فشار خرید در حافظه فرایند نگهداری می‌شود و با restart پاک می‌شود. خروجی صرفاً پایش است؛ هیچ سفارش واقعی ارسال نمی‌شود.",
     }
 
 
