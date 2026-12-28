@@ -396,3 +396,34 @@ def test_score_opportunity_never_confirms_zero_atr_or_zero_volume_data():
 
     assert score is None
     assert classification == "technical_data_unavailable"
+
+
+
+def test_orderbook_pressure_persistence_requires_three_consecutive_scans():
+    from app.main import _record_orderbook_pressure
+
+    symbol = "TESTPRESSUREPERSISTENCEIRT"
+    first = _record_orderbook_pressure(symbol, "buy_side", 1_800_100_000)
+    second = _record_orderbook_pressure(symbol, "buy_side", 1_800_100_060)
+    third = _record_orderbook_pressure(symbol, "buy_side", 1_800_100_120)
+
+    assert first["persistent_buy_pressure"] is False
+    assert second["persistent_buy_pressure"] is False
+    assert third["persistent_buy_pressure"] is True
+    assert third["consecutive_buy_scans"] == 3
+
+    sell = _record_orderbook_pressure(symbol, "sell_side", 1_800_100_180)
+    assert sell["persistent_buy_pressure"] is False
+    assert sell["consecutive_buy_scans"] == 0
+
+
+def test_orderbook_pressure_history_does_not_count_duplicate_same_second():
+    from app.main import _record_orderbook_pressure
+
+    symbol = "TESTPRESSUREDUPLICATEIRT"
+    first = _record_orderbook_pressure(symbol, "buy_side", 1_800_200_000)
+    repeated = _record_orderbook_pressure(symbol, "buy_side", 1_800_200_000)
+
+    assert first["sample_count"] == 1
+    assert repeated["sample_count"] == 1
+    assert repeated["consecutive_buy_scans"] == 1
