@@ -26,6 +26,25 @@ app = FastAPI(
     default_response_class=UTF8JSONResponse,
 )
 
+# A 5m feed is considered stale after two missed closes; a 15m feed after one.
+# Timeframes are evaluated on their own latest CLOSED candle, not forced back
+# to an older common timestamp. Confirmation also checks the timestamp skew.
+TIMEFRAME_MAX_AGE_INTERVALS = {"5": 2, "15": 1}
+MAX_TIMEFRAME_SKEW_SECONDS = 900
+
+
+def _timeframe_snapshot_freshness(resolution: str, now_ts: int, latest_close_time: int) -> dict:
+    interval = {"5": 300, "15": 900}.get(resolution)
+    if interval is None:
+        return {"age_seconds": now_ts - latest_close_time, "max_age_seconds": 0, "is_fresh": False}
+    age_seconds = now_ts - latest_close_time
+    max_age_seconds = interval * TIMEFRAME_MAX_AGE_INTERVALS[resolution]
+    return {
+        "age_seconds": age_seconds,
+        "max_age_seconds": max_age_seconds,
+        "is_fresh": 0 <= age_seconds <= max_age_seconds,
+    }
+
 class SizingRequest(BaseModel):
     entry: float = Field(gt=0)
     stop: float = Field(gt=0)
@@ -277,19 +296,32 @@ async def scan_nobitex_opportunities(
         if any(later - earlier != interval for earlier, later in zip(timestamps, timestamps[1:])):
             raise ValueError("بین کندل‌های بسته‌شده فاصله یا پرش زمانی وجود دارد.")
         latest_close_time = timestamps[-1] + interval
-        if now_ts - latest_close_time > interval * 3:
-            raise ValueError("آخرین کندل بسته‌شده بیش از سه بازه زمانی قدیمی است.")
         return closed, latest_close_time
 
     async def inspect_timeframe(symbol: str, resolution: str, candidate_cash: float, best_ask: float,
-                                history: tuple[list[dict], int], common_close_time: int):
+                                history: tuple[list[dict], int] | Exception, evaluation_time: int):
         try:
+            if isinstance(history, Exception):
+                raise ValueError(str(history))
             interval = timeframe_seconds[resolution]
-            candles, _ = history
-            candles = [candle for candle in candles if int(candle["time"]) + interval <= common_close_time]
+            candles, latest_close_time = history
+            freshness = _timeframe_snapshot_freshness(resolution, evaluation_time, latest_close_time)
+            if not freshness["is_fresh"]:
+                return {
+                    "status": "unavailable",
+                    "trade_signal": None,
+                    "resolution": resolution,
+                    "latest_closed_candle_time": latest_close_time,
+                    "snapshot_age_seconds": freshness["age_seconds"],
+                    "max_snapshot_age_seconds": freshness["max_age_seconds"],
+                    "data_quality_flags": ["stale_or_future_snapshot"],
+                    "message": (
+                        f"آخرین کندل بسته‌شده تایم‌فریم {resolution} دقیقه خارج از محدوده تازگی مجاز است؛ "
+                        f"سن داده {freshness['age_seconds']} ثانیه و حد مجاز {freshness['max_age_seconds']} ثانیه است."
+                    ),
+                }
             if len(candles) < 55:
-                raise ValueError("پس از هم‌زمان‌سازی تایم‌فریم‌ها، تاریخچه بسته‌شده کافی نیست.")
-            latest_close_time = int(candles[-1]["time"]) + interval
+                raise ValueError("تاریخچه بسته‌شده برای تحلیل کافی نیست.")
             analysis = analyze_candles(
                 candles,
                 settings.max_risk_per_trade_toman,
@@ -303,7 +335,9 @@ async def scan_nobitex_opportunities(
                 risk_safety_factor=0.90,
             )
             analysis["latest_closed_candle_time"] = latest_close_time
-            analysis["snapshot_close_time"] = common_close_time
+            analysis["snapshot_close_time"] = latest_close_time
+            analysis["snapshot_age_seconds"] = freshness["age_seconds"]
+            analysis["max_snapshot_age_seconds"] = freshness["max_age_seconds"]
             analysis["resolution"] = resolution
             return analysis
         except (ValueError, NobitexDataError) as exc:
@@ -340,35 +374,28 @@ async def scan_nobitex_opportunities(
             fetch_closed_history(symbol, "15"),
             return_exceptions=True,
         )
-        if any(isinstance(history, Exception) for history in histories):
-            five_error, fifteen_error = histories
-            five_min = ({"status": "unavailable", "trade_signal": None, "resolution": "5", "message": str(five_error)}
-                        if isinstance(five_error, Exception) else
-                        {"status": "unavailable", "trade_signal": None, "resolution": "5", "message": "هم‌زمان‌سازی تاریخچه ناموفق بود."})
-            fifteen_min = ({"status": "unavailable", "trade_signal": None, "resolution": "15", "message": str(fifteen_error)}
-                           if isinstance(fifteen_error, Exception) else
-                           {"status": "unavailable", "trade_signal": None, "resolution": "15", "message": "هم‌زمان‌سازی تاریخچه ناموفق بود."})
-        else:
-            five_history, fifteen_history = histories
-            common_close_time = min(five_history[1], fifteen_history[1])
-            snapshot_age_seconds = int(datetime.now(timezone.utc).timestamp()) - common_close_time
-            if snapshot_age_seconds > timeframe_seconds["5"] * 3:
-                stale_message = "زمان مشترک بسته‌شدن دو تایم‌فریم بیش از ۱۵ دقیقه قدیمی است."
-                five_min = {"status": "unavailable", "trade_signal": None, "resolution": "5", "message": stale_message}
-                fifteen_min = {"status": "unavailable", "trade_signal": None, "resolution": "15", "message": stale_message}
-            else:
-                five_min, fifteen_min = await asyncio.gather(
-                    inspect_timeframe(symbol, "5", candidate_cash, best_ask, five_history, common_close_time),
-                    inspect_timeframe(symbol, "15", candidate_cash, best_ask, fifteen_history, common_close_time),
-                )
-                for timeframe_result in (five_min, fifteen_min):
-                    if timeframe_result.get("status") == "analyzed":
-                        timeframe_result["snapshot_age_seconds"] = snapshot_age_seconds
+        evaluation_time = int(datetime.now(timezone.utc).timestamp())
+        five_min, fifteen_min = await asyncio.gather(
+            inspect_timeframe(symbol, "5", candidate_cash, best_ask, histories[0], evaluation_time),
+            inspect_timeframe(symbol, "15", candidate_cash, best_ask, histories[1], evaluation_time),
+        )
         item["technical_analysis"] = {"5m": five_min, "15m": fifteen_min}
         both_analyzed = (five_min.get("status") == "analyzed"
-                         and fifteen_min.get("status") == "analyzed"
-                         and five_min.get("latest_closed_candle_time") == fifteen_min.get("latest_closed_candle_time"))
-        if both_analyzed:
+                         and fifteen_min.get("status") == "analyzed")
+        timeframe_skew_seconds = (
+            abs(int(five_min["latest_closed_candle_time"]) - int(fifteen_min["latest_closed_candle_time"]))
+            if both_analyzed else None
+        )
+        timeframe_alignment_ok = (
+            both_analyzed and timeframe_skew_seconds <= MAX_TIMEFRAME_SKEW_SECONDS
+        )
+        item["timeframe_snapshot_skew_seconds"] = timeframe_skew_seconds
+        item["timeframe_alignment_status"] = (
+            "within_15m_skew_limit" if timeframe_alignment_ok
+            else "excessive_skew" if both_analyzed
+            else "one_or_more_timeframes_unavailable"
+        )
+        if timeframe_alignment_ok:
             score, classification, classification_label = score_opportunity(
                 five_min, fifteen_min, item.get("orderbook_pressure"),
                 float(item.get("estimated_total_cost_percent") or 0.0),
@@ -376,7 +403,7 @@ async def scan_nobitex_opportunities(
         else:
             score, classification, classification_label = (
                 None, "technical_data_unavailable",
-                "داده تکنیکال ناکافی، قدیمی یا ناهم‌زمان؛ امتیاز معتبر صادر نشد",
+                "یکی از تایم‌فریم‌ها قدیمی/نامعتبر است یا فاصله زمانی دو snapshot از حد مجاز بیشتر است؛ امتیاز معتبر صادر نشد",
             )
         item["opportunity_score"] = score
         item["classification"] = classification
@@ -437,13 +464,14 @@ async def scan_nobitex_opportunities(
             "max_position_exposure_percent": max_position_exposure_percent,
             "entry_price_basis": "best_ask",
         },
-        "ranking_method": "غربال دفتر سفارش؛ تحلیل ۵ و ۱۵ دقیقه در یک زمان بسته‌شدن مشترک؛ جریمه فشار فروش و هزینه تخمینی. فشار فروش مانع تأیید نامزد صعودی است؛ نامزدها فقط برای بررسی‌اند.",
+        "ranking_method": "غربال دفتر سفارش؛ هر تایم‌فریم با آخرین کندل بسته‌شده خودش و حد تازگی مستقل (۵ دقیقه: ۱۰ دقیقه؛ ۱۵ دقیقه: ۱۵ دقیقه) تحلیل می‌شود؛ اختلاف زمان snapshot حداکثر ۱۵ دقیقه؛ جریمه فشار فروش و هزینه تخمینی. نامزدها فقط برای بررسی‌اند.",
         "risk_safety_factor": 0.90,
         "risk_safety_buffer_percent": 10.0,
         "results": ranked,
         "trading_mode": "paper",
         "live_trading_enabled": False,
-        "message": "کندل باز و داده ناقص، نامنظم یا دارای پرش زمانی حذف می‌شود؛ دو تایم‌فریم فقط در مرز بسته‌شدن مشترک مقایسه می‌شوند. حجم با best_ask، سقف ۲۵ درصدی ارزش موقعیت، هزینه تخمینی و ۱۰ درصد حاشیه اطمینان ریسک محاسبه می‌شود. خروجی سیگنال یا سفارش واقعی نیست.",
+        "timeframe_freshness_policy": {"5m_max_age_seconds": 600, "15m_max_age_seconds": 900, "max_snapshot_skew_seconds": MAX_TIMEFRAME_SKEW_SECONDS, "method": "latest_closed_candle_per_timeframe"},
+        "message": "کندل باز و داده ناقص، نامنظم یا دارای پرش زمانی حذف می‌شود؛ هر تایم‌فریم با آخرین کندل بسته‌شده خودش و حد تازگی مستقل بررسی می‌شود و اختلاف زمانی snapshotها نباید از ۱۵ دقیقه بیشتر باشد. حجم با best_ask، سقف ۲۵ درصدی ارزش موقعیت، هزینه تخمینی و ۱۰ درصد حاشیه اطمینان ریسک محاسبه می‌شود. خروجی سیگنال یا سفارش واقعی نیست.",
     }
 
 
