@@ -485,8 +485,9 @@ def score_opportunity(
     fifteen_min: dict[str, Any],
     pressure: str | None,
     estimated_total_cost_percent: float,
+    persistent_buy_pressure: bool = False,
 ) -> tuple[float | None, str, str]:
-    """Score a two-timeframe candidate; sell-side pressure is a hard confirmation veto."""
+    """Score a two-timeframe candidate; weak volume or non-persistent buying cannot confirm it."""
     both_analyzed = five_min.get("status") == "analyzed" and fifteen_min.get("status") == "analyzed"
     if not both_analyzed:
         return None, "technical_data_unavailable", "داده تکنیکال ناکافی یا قدیمی؛ امتیاز معتبر صادر نشد"
@@ -498,7 +499,12 @@ def score_opportunity(
     if both_bullish and pressure == "sell_side":
         return score, "orderbook_conflict_watch_only", "تأیید تکنیکال صعودی است اما فشار فروش دفتر سفارش مانع تأیید نهایی است"
     if both_bullish:
-        return score, "multi_timeframe_watch_long", "هم‌جهتی صعودی ۵ و ۱۵ دقیقه و نبود فشار فروش؛ فقط نامزد بررسی"
+        volume_ratio_15m = fifteen_min.get("volume_ratio_vs_20")
+        if not isinstance(volume_ratio_15m, (int, float)) or not isfinite(float(volume_ratio_15m)) or float(volume_ratio_15m) < 0.8:
+            return score, "confirmation_pending_watch_only", "حجم ۱۵ دقیقه کمتر از ۸۰٪ میانگین ۲۰ کندل است؛ تأیید حجمی کافی نیست"
+        if pressure != "buy_side" or not persistent_buy_pressure:
+            return score, "confirmation_pending_watch_only", "فشار خرید دفتر سفارش باید در حداقل ۳ اسکن متوالی تأیید شود"
+        return score, "multi_timeframe_watch_long", "هم‌جهتی دو تایم‌فریم، حجم قابل قبول ۱۵ دقیقه و فشار خرید پایدار؛ فقط نامزد بررسی"
     if five_min.get("setup") == "watch_long" or fifteen_min.get("setup") == "watch_long":
         return score, "timeframe_conflict_watch_only", "ناهم‌جهتی تایم‌فریم‌ها؛ فقط زیرنظر"
     return score, "no_confirmed_setup", "شرایط ورود هم‌زمان تأیید نشد"

@@ -606,6 +606,7 @@ async def scan_nobitex_opportunities(
             score, classification, classification_label = score_opportunity(
                 five_min, fifteen_min, item.get("orderbook_pressure"),
                 float(item.get("estimated_total_cost_percent") or 0.0),
+                bool(item.get("pressure_persistence", {}).get("persistent_buy_pressure", False)),
             )
         elif timeframe_alignment_ok and not price_alignment_ok:
             score, classification, classification_label = (
