@@ -68,6 +68,13 @@ def test_compact_opportunity_result_preserves_data_quality_diagnostics():
                 "max_snapshot_age_seconds": 600,
                 "resolution": "5",
                 "data_quality_flags": ["non_positive_atr"],
+                "volume_diagnostics": {
+                    "latest_candle_volume": 0.0,
+                    "previous_20_average_volume": 0.0,
+                    "previous_20_nonzero_candle_count": 0,
+                    "previous_20_zero_candle_count": 20,
+                    "last_nonzero_candle_age": 25,
+                },
                 "message": "ATR صفر است",
             },
             "15m": {
@@ -88,6 +95,7 @@ def test_compact_opportunity_result_preserves_data_quality_diagnostics():
     assert result["timeframes"]["5m"]["atr14"] == 0.0
     assert result["timeframes"]["5m"]["data_quality_flags"] == ["non_positive_atr"]
     assert result["timeframes"]["5m"]["max_snapshot_age_seconds"] == 600
+    assert result["timeframes"]["5m"]["volume_diagnostics"]["previous_20_zero_candle_count"] == 20
     assert result["timeframes"]["15m"]["atr14"] == 12.5
     assert result["timeframes"]["15m"]["latest_closed_candle_time"] == 1_800_000_000
     assert result["timeframes"]["15m"]["max_snapshot_age_seconds"] == 900

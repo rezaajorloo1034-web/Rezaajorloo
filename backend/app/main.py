@@ -119,7 +119,7 @@ def _compact_opportunity_result(item: dict[str, Any]) -> dict[str, Any]:
             field: frame.get(field)
             for field in (
                 "status", "candle_count", "last_close", "rsi14", "ema20", "ema50",
-                "atr14", "volume_ratio_vs_20", "technical_score", "setup",
+                "atr14", "volume_ratio_vs_20", "volume_diagnostics", "technical_score", "setup",
                 "entry_reference", "suggested_stop_reference",
                 "suggested_target_reference", "theoretical_quantity",
                 "theoretical_position_value_toman", "theoretical_planned_loss_toman",

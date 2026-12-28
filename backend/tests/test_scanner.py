@@ -427,3 +427,38 @@ def test_orderbook_pressure_history_does_not_count_duplicate_same_second():
     assert first["sample_count"] == 1
     assert repeated["sample_count"] == 1
     assert repeated["consecutive_buy_scans"] == 1
+
+
+
+def test_analyze_candles_reports_exact_zero_volume_cause_and_recent_activity():
+    candles = _bullish_candles_for_sizing_test()
+    candles[-1]["volume"] = 0
+
+    latest_zero = analyze_candles(candles)
+    assert latest_zero["status"] == "insufficient_data"
+    assert "zero_latest_volume" in latest_zero["data_quality_flags"]
+    assert "zero_baseline_volume" not in latest_zero["data_quality_flags"]
+    assert latest_zero["volume_diagnostics"]["latest_candle_volume"] == 0
+    assert latest_zero["volume_diagnostics"]["previous_20_nonzero_candle_count"] == 20
+    assert latest_zero["volume_diagnostics"]["last_nonzero_candle_age"] == 1
+
+    candles = _bullish_candles_for_sizing_test()
+    for candle in candles[-21:-1]:
+        candle["volume"] = 0
+
+    baseline_zero = analyze_candles(candles)
+    assert baseline_zero["status"] == "insufficient_data"
+    assert "zero_baseline_volume" in baseline_zero["data_quality_flags"]
+    assert "zero_latest_volume" not in baseline_zero["data_quality_flags"]
+    assert baseline_zero["volume_diagnostics"]["previous_20_nonzero_candle_count"] == 0
+    assert baseline_zero["volume_diagnostics"]["previous_20_zero_candle_count"] == 20
+    assert baseline_zero["volume_diagnostics"]["last_nonzero_candle_age"] == 0
+
+    candles = _bullish_candles_for_sizing_test()
+    for candle in candles[-21:]:
+        candle["volume"] = 0
+
+    both_zero = analyze_candles(candles)
+    assert "zero_latest_volume" in both_zero["data_quality_flags"]
+    assert "zero_baseline_volume" in both_zero["data_quality_flags"]
+    assert both_zero["volume_diagnostics"]["last_nonzero_candle_age"] == 21
