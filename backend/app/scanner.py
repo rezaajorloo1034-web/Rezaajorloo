@@ -103,3 +103,133 @@ def analyze_orderbook(book: dict[str, Any]) -> dict[str, Any]:
         "trade_signal": None,
         "message": "فشار دفتر سفارش فقط یک شاخص کوتاه‌مدت است؛ سیگنال خرید/فروش یا تضمین سود نیست و ممکن است سفارش‌ها لغو شوند.",
     }
+
+
+def _ema(values: list[float], period: int) -> float:
+    multiplier = 2.0 / (period + 1.0)
+    value = values[0]
+    for price in values[1:]:
+        value = (price - value) * multiplier + value
+    return value
+
+
+def _rsi(values: list[float], period: int = 14) -> float | None:
+    if len(values) <= period:
+        return None
+    changes = [values[i] - values[i - 1] for i in range(1, len(values))]
+    gains = [max(change, 0.0) for change in changes]
+    losses = [max(-change, 0.0) for change in changes]
+    avg_gain = sum(gains[:period]) / period
+    avg_loss = sum(losses[:period]) / period
+    for gain, loss in zip(gains[period:], losses[period:]):
+        avg_gain = (avg_gain * (period - 1) + gain) / period
+        avg_loss = (avg_loss * (period - 1) + loss) / period
+    if avg_loss == 0:
+        return 100.0 if avg_gain > 0 else 50.0
+    relative_strength = avg_gain / avg_loss
+    return 100.0 - (100.0 / (1.0 + relative_strength))
+
+
+def analyze_candles(candles: list[dict[str, Any]], risk_budget_toman: float = 200_000.0) -> dict[str, Any]:
+    """Technical snapshot from chronological OHLCV candles; never emits an execution order."""
+    if len(candles) < 55:
+        return {
+            "status": "insufficient_history",
+            "candle_count": len(candles),
+            "trade_signal": None,
+            "message": "برای تحلیل روند حداقل ۵۵ کندل معتبر لازم است.",
+        }
+
+    try:
+        closes = [float(item["close"]) for item in candles]
+        highs = [float(item["high"]) for item in candles]
+        lows = [float(item["low"]) for item in candles]
+        volumes = [float(item.get("volume", 0.0)) for item in candles]
+        times = [int(item["time"]) for item in candles]
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return {"status": "invalid_data", "trade_signal": None, "message": "ساختار کندل‌ها معتبر نیست."}
+
+    if any(not isfinite(value) for value in closes + highs + lows + volumes):
+        return {"status": "invalid_data", "trade_signal": None, "message": "کندل شامل مقدار غیرمتناهی است."}
+    if any(value <= 0 for value in closes + highs + lows) or any(value < 0 for value in volumes):
+        return {"status": "invalid_data", "trade_signal": None, "message": "قیمت‌ها باید مثبت و حجم‌ها نامنفی باشند."}
+    if any(high < low for high, low in zip(highs, lows)):
+        return {"status": "invalid_data", "trade_signal": None, "message": "بیشینه کندل نمی‌تواند کمتر از کمینه باشد."}
+
+    ema20 = _ema(closes[-min(len(closes), 100):], 20)
+    ema50 = _ema(closes[-min(len(closes), 200):], 50)
+    rsi14 = _rsi(closes, 14)
+
+    true_ranges = []
+    for index in range(1, len(candles)):
+        true_ranges.append(max(
+            highs[index] - lows[index],
+            abs(highs[index] - closes[index - 1]),
+            abs(lows[index] - closes[index - 1]),
+        ))
+    atr14 = sum(true_ranges[-14:]) / min(14, len(true_ranges)) if true_ranges else None
+
+    last_close = closes[-1]
+    previous_close = closes[-2]
+    change_pct = ((last_close - previous_close) / previous_close) * 100
+    recent_volumes = volumes[-21:-1]
+    average_volume = sum(recent_volumes) / len(recent_volumes) if recent_volumes else 0.0
+    volume_ratio = (volumes[-1] / average_volume) if average_volume > 0 else None
+
+    bullish_trend = last_close > ema20 > ema50
+    score = 0
+    reasons = []
+    if bullish_trend:
+        score += 40
+        reasons.append("قیمت بالاتر از EMA20 و EMA20 بالاتر از EMA50 است.")
+    elif last_close < ema20 < ema50:
+        reasons.append("ساختار میانگین‌ها نزولی است.")
+    else:
+        reasons.append("روند میانگین‌ها هم‌جهت و صعودی نیست.")
+
+    if rsi14 is not None and 50 <= rsi14 <= 70:
+        score += 20
+        reasons.append("RSI در محدوده مومنتوم مثبت و غیر افراطی است.")
+    elif rsi14 is not None and rsi14 > 75:
+        reasons.append("RSI بالاست؛ خطر ورود دیرهنگام وجود دارد.")
+    elif rsi14 is not None and rsi14 < 40:
+        reasons.append("مومنتوم ضعیف است.")
+
+    if volume_ratio is not None and volume_ratio >= 1.2:
+        score += 20
+        reasons.append("حجم کندل آخر از میانگین ۲۰ کندل قبلی بیشتر است.")
+    if change_pct > 0:
+        score += 10
+        reasons.append("آخرین کندل نسبت به کندل قبل مثبت بسته شده است.")
+    if rsi14 is not None and rsi14 > 75:
+        score = min(score, 50)
+
+    setup = "watch_long" if bullish_trend and rsi14 is not None and 50 <= rsi14 <= 70 and score >= 60 else "no_setup"
+    stop = last_close - (1.5 * atr14) if atr14 is not None else None
+    target = last_close + (3.0 * atr14) if atr14 is not None else None
+    quantity = (risk_budget_toman / (last_close - stop)) if stop is not None and stop > 0 and last_close > stop else None
+    position_value = quantity * last_close if quantity is not None else None
+
+    return {
+        "status": "analyzed",
+        "candle_count": len(candles),
+        "latest_candle_time": times[-1],
+        "last_close": last_close,
+        "change_percent_last_candle": round(change_pct, 5),
+        "ema20": round(ema20, 8),
+        "ema50": round(ema50, 8),
+        "rsi14": round(rsi14, 4) if rsi14 is not None else None,
+        "atr14": round(atr14, 8) if atr14 is not None else None,
+        "volume_ratio_vs_20": round(volume_ratio, 4) if volume_ratio is not None else None,
+        "technical_score": score,
+        "setup": setup,
+        "entry_reference": last_close if setup == "watch_long" else None,
+        "suggested_stop_reference": round(stop, 8) if setup == "watch_long" and stop is not None else None,
+        "suggested_target_reference": round(target, 8) if setup == "watch_long" and target is not None else None,
+        "risk_budget_toman": risk_budget_toman,
+        "theoretical_quantity": round(quantity, 10) if setup == "watch_long" and quantity is not None else None,
+        "theoretical_position_value_toman": round(position_value, 2) if setup == "watch_long" and position_value is not None else None,
+        "reasons": reasons,
+        "trade_signal": None,
+        "message": "این تحلیل تکنیکال صرفاً فیلتر اولیه است. قیمت ورود مرجع از کندل است، نه قیمت اجرای سفارش؛ پیش از هر تصمیم باید دفتر سفارش، کارمزد، لغزش و حداقل حجم معامله بررسی شود. هیچ سفارش واقعی ارسال نمی‌شود.",
+    }
