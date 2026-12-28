@@ -235,3 +235,60 @@ def test_analyze_candles_rejects_duplicate_or_out_of_order_timestamps():
     out_of_order[-1]["time"] = out_of_order[-2]["time"] - 300
     result_out_of_order = analyze_candles(out_of_order)
     assert result_out_of_order["status"] == "invalid_data"
+
+
+
+def test_analyze_candles_rejects_inconsistent_ohlc():
+    candles = _bullish_candles_for_sizing_test()
+    candles[-1]["high"] = candles[-1]["close"] - 1
+    result = analyze_candles(candles)
+    assert result["status"] == "invalid_data"
+    assert "OHLC" in result["message"]
+
+
+def test_analyze_candles_rejects_gapped_or_misaligned_intervals():
+    candles = _bullish_candles_for_sizing_test()
+    aligned = [dict(candle, time=candle["time"] + 100) for candle in candles]
+    result_ok = analyze_candles(aligned, expected_interval_seconds=300)
+    assert result_ok["status"] == "analyzed"
+
+    candles_with_gap = [dict(candle) for candle in aligned]
+    candles_with_gap[-1]["time"] += 600
+    result_gap = analyze_candles(candles_with_gap, expected_interval_seconds=300)
+    assert result_gap["status"] == "invalid_data"
+    assert "فاصله یا پرش زمانی" in result_gap["message"]
+
+    candles_misaligned = [dict(candle) for candle in aligned]
+    candles_misaligned[-1]["time"] += 1
+    result_misaligned = analyze_candles(candles_misaligned, expected_interval_seconds=300)
+    assert result_misaligned["status"] == "invalid_data"
+
+
+def test_analyze_candles_applies_ten_percent_risk_safety_buffer():
+    result = analyze_candles(
+        _bullish_candles_for_sizing_test(),
+        risk_budget_toman=200_000,
+        available_cash_toman=10_000_000,
+        available_risk_budget_toman=200_000,
+        entry_price_override=125,
+        fee_percent_per_side=0.25,
+        slippage_buffer_percent=0.1,
+        risk_safety_factor=0.90,
+    )
+    assert result["risk_budget_before_safety_toman"] == 200_000
+    assert result["risk_budget_toman"] == 180_000
+    assert result["risk_safety_buffer_percent"] == 10
+    assert result["theoretical_planned_loss_toman"] <= 180_000
+
+
+def test_sell_side_pressure_is_a_hard_veto_for_bullish_confirmation():
+    from app.scanner import score_opportunity
+
+    bullish = {"status": "analyzed", "setup": "watch_long", "technical_score": 90}
+    score, classification, _ = score_opportunity(bullish, bullish, "sell_side", 0.6)
+    assert score is not None
+    assert classification == "orderbook_conflict_watch_only"
+    assert classification != "multi_timeframe_watch_long"
+
+    _, balanced_classification, _ = score_opportunity(bullish, bullish, "balanced", 0.6)
+    assert balanced_classification == "multi_timeframe_watch_long"
