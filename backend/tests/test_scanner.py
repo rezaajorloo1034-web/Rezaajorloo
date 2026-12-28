@@ -321,8 +321,23 @@ def test_sell_side_pressure_is_a_hard_veto_for_bullish_confirmation():
     assert classification == "orderbook_conflict_watch_only"
     assert classification != "multi_timeframe_watch_long"
 
-    _, balanced_classification, _ = score_opportunity(bullish, bullish, "balanced", 0.6)
-    assert balanced_classification == "multi_timeframe_watch_long"
+    _, balanced_classification, _ = score_opportunity(
+        bullish, bullish, "balanced", 0.6, persistent_buy_pressure=False
+    )
+    assert balanced_classification == "confirmation_pending_watch_only"
+
+    # Three consecutive buy-side observations alone are not enough if 15m volume is weak.
+    weak_volume = {**bullish, "volume_ratio_vs_20": 0.79}
+    strong_volume = {**bullish, "volume_ratio_vs_20": 1.0}
+    _, weak_volume_classification, _ = score_opportunity(
+        strong_volume, weak_volume, "buy_side", 0.6, persistent_buy_pressure=True
+    )
+    assert weak_volume_classification == "confirmation_pending_watch_only"
+
+    _, persistent_classification, _ = score_opportunity(
+        strong_volume, strong_volume, "buy_side", 0.6, persistent_buy_pressure=True
+    )
+    assert persistent_classification == "multi_timeframe_watch_long"
 
 
 
