@@ -193,20 +193,17 @@ async def scan_nobitex_markets(
 async def scan_nobitex_opportunities(
     quote: str = Query("IRT", description="ارز مظنه: IRT یا USDT"),
     limit: int = Query(20, ge=1, le=30, description="تعداد نمادهایی که از نظر دفتر سفارش غربال می‌شوند"),
-    candle_limit: int = Query(10, ge=1, le=20, description="حداکثر تعداد نمادهایی که تاریخچه کندل می‌گیرند"),
-    resolution: str = Query("60", description="بازه کندل تکنیکال"),
-    countback: int = Query(120, ge=55, le=300, description="تعداد کندل‌های تاریخچه"),
+    candle_limit: int = Query(10, ge=1, le=20, description="حداکثر تعداد نمادهایی که تحلیل دو تایم‌فریم می‌گیرند"),
+    countback: int = Query(120, ge=55, le=300, description="تعداد کندل‌های درخواستی برای هر تایم‌فریم"),
     max_spread_percent: float = Query(0.5, ge=0, le=10),
     min_side_notional: float = Query(0, ge=0),
     fee_percent_per_side: float = Query(0, ge=0, le=5),
     slippage_buffer_percent: float = Query(0, ge=0, le=10),
 ):
-    """Combine public order-book screening with bounded technical-history checks; never emits orders."""
+    """Read-only opportunity screening with 5m/15m confirmation; never emits orders."""
     quote = quote.strip().upper()
     if quote not in {"IRT", "USDT"}:
         raise HTTPException(status_code=400, detail="فقط بازارهای IRT و USDT پشتیبانی می‌شوند.")
-    if resolution not in {"1", "5", "15", "30", "60", "180", "240", "360", "720", "D", "2D", "3D"}:
-        raise HTTPException(status_code=400, detail="بازه زمانی کندل پشتیبانی نمی‌شود.")
 
     try:
         all_books = await get_all_nobitex_orderbooks()
@@ -238,33 +235,80 @@ async def scan_nobitex_opportunities(
     shortlist = candidates[:limit]
     technical_targets = shortlist[:candle_limit]
     semaphore = asyncio.Semaphore(3)
+    timeframe_seconds = {"5": 300, "15": 900}
+
+    async def fetch_closed_history(symbol: str, resolution: str):
+        async with semaphore:
+            candles = await get_nobitex_ohlc_history(symbol, resolution, countback)
+        interval = timeframe_seconds[resolution]
+        now_ts = int(datetime.now(timezone.utc).timestamp())
+        # UDF candle timestamps mark candle open; exclude the still-forming candle.
+        closed = [
+            candle for candle in candles
+            if int(candle.get("time", 0)) + interval <= now_ts
+        ]
+        closed.sort(key=lambda candle: int(candle["time"]))
+        if not closed:
+            raise ValueError("هنوز کندل بسته‌شده‌ای برای تحلیل دریافت نشده است.")
+        latest_close_time = int(closed[-1]["time"]) + interval
+        if now_ts - latest_close_time > interval * 3:
+            raise ValueError("آخرین کندل بسته‌شده بیش از سه بازه زمانی قدیمی است.")
+        return closed, latest_close_time
+
+    async def inspect_timeframe(symbol: str, resolution: str):
+        try:
+            candles, latest_close_time = await fetch_closed_history(symbol, resolution)
+            analysis = analyze_candles(candles, settings.max_risk_per_trade_toman)
+            analysis["latest_closed_candle_time"] = latest_close_time
+            analysis["resolution"] = resolution
+            return analysis
+        except (ValueError, NobitexDataError) as exc:
+            return {
+                "status": "unavailable",
+                "trade_signal": None,
+                "resolution": resolution,
+                "message": str(exc),
+            }
 
     async def inspect_candidate(item):
         symbol = item["symbol"]
-        async with semaphore:
-            try:
-                candles = await get_nobitex_ohlc_history(symbol, resolution, countback)
-                technical = analyze_candles(candles, settings.max_risk_per_trade_toman)
-                item["technical_analysis"] = technical
-                score = int(technical.get("technical_score") or 0)
-                pressure = item.get("orderbook_pressure")
-                pressure_adjustment = 5 if pressure == "buy_side" else (-5 if pressure == "sell_side" else 0)
-                cost_penalty = min(float(item.get("estimated_total_cost_percent") or 0) * 5, 10)
-                item["opportunity_score"] = round(max(0, min(100, score + pressure_adjustment - cost_penalty)), 2)
-                if technical.get("setup") == "watch_long":
-                    item["classification"] = "watch_long_candidate"
-                elif technical.get("status") == "analyzed":
-                    item["classification"] = "watch_only"
-                else:
-                    item["classification"] = "technical_data_unavailable"
-            except (ValueError, NobitexDataError) as exc:
-                item["technical_analysis"] = {
-                    "status": "unavailable",
-                    "trade_signal": None,
-                    "message": str(exc),
-                }
-                item["opportunity_score"] = 0
-                item["classification"] = "technical_data_unavailable"
+        five_min, fifteen_min = await asyncio.gather(
+            inspect_timeframe(symbol, "5"),
+            inspect_timeframe(symbol, "15"),
+        )
+        item["technical_analysis"] = {"5m": five_min, "15m": fifteen_min}
+        both_analyzed = (
+            five_min.get("status") == "analyzed"
+            and fifteen_min.get("status") == "analyzed"
+        )
+        both_bullish = (
+            both_analyzed
+            and five_min.get("setup") == "watch_long"
+            and fifteen_min.get("setup") == "watch_long"
+        )
+        pressure = item.get("orderbook_pressure")
+        pressure_adjustment = 5 if pressure == "buy_side" else (-5 if pressure == "sell_side" else 0)
+        cost_penalty = min(float(item.get("estimated_total_cost_percent") or 0) * 5, 10)
+
+        if both_analyzed:
+            raw_score = (int(five_min.get("technical_score") or 0)
+                         + int(fifteen_min.get("technical_score") or 0)) / 2
+            item["opportunity_score"] = round(
+                max(0, min(100, raw_score + pressure_adjustment - cost_penalty)), 2
+            )
+            if both_bullish:
+                item["classification"] = "multi_timeframe_watch_long"
+                item["classification_label"] = "هم‌جهتی صعودی ۵ و ۱۵ دقیقه؛ فقط نامزد بررسی"
+            elif five_min.get("setup") == "watch_long" or fifteen_min.get("setup") == "watch_long":
+                item["classification"] = "timeframe_conflict_watch_only"
+                item["classification_label"] = "ناهم‌جهتی تایم‌فریم‌ها؛ فقط زیرنظر"
+            else:
+                item["classification"] = "no_confirmed_setup"
+                item["classification_label"] = "شرایط ورود هم‌زمان تأیید نشد"
+        else:
+            item["opportunity_score"] = None
+            item["classification"] = "technical_data_unavailable"
+            item["classification_label"] = "داده تکنیکال ناکافی یا قدیمی؛ امتیاز معتبر صادر نشد"
         item["trade_signal"] = None
         return item
 
@@ -272,6 +316,7 @@ async def scan_nobitex_opportunities(
     for item in shortlist:
         if "classification" not in item:
             item["classification"] = "orderbook_shortlist_only"
+            item["classification_label"] = "فقط غربال دفتر سفارش؛ تحلیل دو تایم‌فریم انجام نشد"
             item["technical_analysis"] = None
             item["opportunity_score"] = None
         item["trade_signal"] = None
@@ -281,6 +326,9 @@ async def scan_nobitex_opportunities(
         -(item.get("opportunity_score") or 0),
         item.get("estimated_total_cost_percent", float("inf")),
     ))
+    confirmed_count = sum(
+        1 for item in ranked if item.get("classification") == "multi_timeframe_watch_long"
+    )
     return {
         "exchange": "nobitex",
         "quote_currency": quote,
@@ -289,19 +337,21 @@ async def scan_nobitex_opportunities(
         "orderbook_candidate_count": len(candidates),
         "orderbook_shortlist_count": len(shortlist),
         "technical_analysis_count": len(technical_targets),
-        "resolution": resolution,
-        "candle_count_requested": countback,
+        "timeframes": ["5", "15"],
+        "candle_count_requested_per_timeframe": countback,
+        "confirmed_multi_timeframe_watch_count": confirmed_count,
         "filters": {
             "max_spread_percent": max_spread_percent,
             "min_side_notional_top10": min_side_notional,
             "fee_percent_per_side": fee_percent_per_side,
+            "estimated_round_trip_fee_percent": round(round_trip_fee, 5),
             "slippage_buffer_percent": slippage_buffer_percent,
         },
-        "ranking_method": "غربال اولیه با فاصله و عمق دفتر سفارش؛ سپس بررسی تکنیکال فقط برای فهرست محدود. امتیاز ترکیبی صرفاً برای اولویت‌بندی بررسی است و سیگنال معامله نیست.",
+        "ranking_method": "غربال دفتر سفارش؛ سپس میانگین امتیاز تکنیکال ۵ و ۱۵ دقیقه با تعدیل محدود فشار دفتر و هزینه تخمینی. نامزد صعودی فقط در صورت تأیید هر دو تایم‌فریم برچسب می‌گیرد.",
         "results": ranked,
         "trading_mode": "paper",
         "live_trading_enabled": False,
-        "message": "این فهرست فرصت قطعی یا توصیه خریدوفروش نیست. کارمزد و لغزش ورودی تخمینی کاربرند؛ دفتر سفارش و کندل‌ها ممکن است تغییر کنند. هیچ سفارش واقعی ارسال نمی‌شود.",
+        "message": "کندل باز حذف می‌شود و داده قدیمی یا ناکافی تأیید نمی‌گیرد. هم‌جهتی دو تایم‌فریم فقط نامزد بررسی است، نه سیگنال یا توصیه معامله. کارمزد و لغزش ورودی تخمینی‌اند؛ هیچ سفارش واقعی ارسال نمی‌شود.",
     }
 
 
