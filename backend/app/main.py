@@ -17,6 +17,7 @@ from .risk import size_position
 from .scanner import analyze_orderbook, analyze_candles, score_opportunity, check_entry_price_alignment
 from .exchanges.nobitex import get_orderbook as get_nobitex_orderbook, get_all_orderbooks as get_all_nobitex_orderbooks, get_ohlc_history as get_nobitex_ohlc_history, ExchangeDataError as NobitexDataError
 from .exchanges.ramzinex import get_pairs as get_ramzinex_pairs, get_orderbook as get_ramzinex_orderbook, ExchangeDataError as RamzinexDataError
+from .diagnostics import router as diagnostics_router
 
 class UTF8JSONResponse(JSONResponse):
     """JSON response with an explicit UTF-8 charset for clients that mis-detect JSON encoding."""
@@ -29,6 +30,8 @@ app = FastAPI(
     description="Read-only market scanner and paper-trading foundation. No live orders.",
     default_response_class=UTF8JSONResponse,
 )
+
+app.include_router(diagnostics_router)
 
 # A 5m feed is considered stale after two missed closes; a 15m feed after one.
 # Timeframes are evaluated on their own latest CLOSED candle, not forced back
