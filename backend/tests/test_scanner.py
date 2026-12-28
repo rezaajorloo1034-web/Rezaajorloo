@@ -122,3 +122,51 @@ def test_analyze_candles_caps_planned_loss_by_remaining_open_risk():
     assert result["position_sizing_status"] == "risk_limited"
     assert result["theoretical_planned_loss_toman"] <= 50_000
     assert result["theoretical_position_value_toman"] <= 1_000_000_000
+
+
+
+def test_analyze_candles_caps_exposure_at_configured_fraction_of_cash():
+    result = analyze_candles(
+        _bullish_candles_for_sizing_test(),
+        risk_budget_toman=200_000,
+        available_cash_toman=100_000,
+        available_risk_budget_toman=200_000,
+        entry_price_override=125,
+        max_position_value_toman=25_000,
+        fee_percent_per_side=0.2,
+        slippage_buffer_percent=0.1,
+    )
+
+    assert result["setup"] == "watch_long"
+    assert result["entry_reference"] == 125
+    assert result["entry_reference_source"] == "best_ask"
+    assert result["exposure_limited"] is True
+    assert result["position_sizing_status"] == "exposure_limited"
+    assert result["theoretical_position_value_toman"] <= 25_000
+
+
+def test_analyze_candles_includes_round_trip_costs_in_planned_risk():
+    candles = _bullish_candles_for_sizing_test()
+    result_with_costs = analyze_candles(
+        candles,
+        risk_budget_toman=200_000,
+        available_cash_toman=1_000_000,
+        entry_price_override=125,
+        fee_percent_per_side=0.2,
+        slippage_buffer_percent=0.1,
+    )
+    result_without_costs = analyze_candles(
+        candles,
+        risk_budget_toman=200_000,
+        available_cash_toman=1_000_000,
+        entry_price_override=125,
+        fee_percent_per_side=0,
+        slippage_buffer_percent=0,
+    )
+
+    assert result_with_costs["theoretical_planned_loss_toman"] <= 200_000
+    assert result_with_costs["theoretical_planned_loss_toman"] == (
+        result_with_costs["theoretical_price_loss_toman"]
+        + result_with_costs["theoretical_cost_buffer_toman"]
+    )
+    assert result_with_costs["theoretical_quantity"] < result_without_costs["theoretical_quantity"]
