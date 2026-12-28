@@ -1,4 +1,3 @@
-from copy import deepcopy
 from datetime import datetime, timezone
 
 from fastapi.testclient import TestClient
@@ -107,7 +106,8 @@ def test_paper_close_deducts_entry_exit_fees_and_slippage(monkeypatch):
     assert account["positions"] == {}
 
 
-def test_paper_open_rejects_non_finite_prices():
+def test_paper_open_rejects_non_finite_prices(monkeypatch):
+    _isolated_paper_account(monkeypatch)
     response = _paper_post("/paper/open", json={
         "symbol": "BTCIRT",
         "entry": "Infinity",
