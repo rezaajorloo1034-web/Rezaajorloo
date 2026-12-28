@@ -8,7 +8,7 @@ class ExchangeDataError(RuntimeError):
 
 async def get_orderbook(symbol: str) -> dict[str, Any]:
     clean_symbol = symbol.upper().strip()
-    if not clean_symbol or len(clean_symbol) > 24 or not clean_symbol.isalnum():
+    if not clean_symbol or len(clean_symbol) > 24 or not all(ch.isalnum() or ch == '_' for ch in clean_symbol):
         raise ValueError("نماد بازار معتبر نیست.")
     url = f"{BASE_URL}/v3/orderbook/{clean_symbol}"
     timeout = httpx.Timeout(8.0, connect=4.0)
@@ -117,7 +117,7 @@ async def get_ohlc_history(symbol: str, resolution: str = "60", countback: int =
 
     clean_symbol = symbol.upper().strip()
     allowed_resolutions = {"1", "5", "15", "30", "60", "180", "240", "360", "720", "D", "2D", "3D"}
-    if not clean_symbol or len(clean_symbol) > 24 or not clean_symbol.isalnum():
+    if not clean_symbol or len(clean_symbol) > 24 or not all(ch.isalnum() or ch == '_' for ch in clean_symbol):
         raise ValueError("نماد بازار معتبر نیست.")
     if resolution not in allowed_resolutions:
         raise ValueError("بازه زمانی کندل پشتیبانی نمی‌شود.")
