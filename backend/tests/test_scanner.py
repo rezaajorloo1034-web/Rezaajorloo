@@ -303,3 +303,60 @@ def test_score_opportunity_rejects_unavailable_timeframe_data():
     score, classification, _ = score_opportunity(bullish, unavailable, "buy_side", 0.6)
     assert score is None
     assert classification == "technical_data_unavailable"
+
+
+def test_analyze_candles_rejects_zero_atr_flat_market_data():
+    candles = _bullish_candles_for_sizing_test()
+    for candle in candles:
+        candle["open"] = 100
+        candle["high"] = 100
+        candle["low"] = 100
+        candle["close"] = 100
+
+    result = analyze_candles(candles)
+
+    assert result["status"] == "insufficient_data"
+    assert result["trade_signal"] is None
+    assert "non_positive_atr" in result["data_quality_flags"]
+
+
+def test_analyze_candles_rejects_zero_latest_or_baseline_volume():
+    candles = _bullish_candles_for_sizing_test()
+    candles[-1]["volume"] = 0
+
+    latest_zero = analyze_candles(candles)
+    assert latest_zero["status"] == "insufficient_data"
+    assert latest_zero["trade_signal"] is None
+    assert "zero_latest_or_baseline_volume" in latest_zero["data_quality_flags"]
+
+    candles = _bullish_candles_for_sizing_test()
+    for candle in candles[-21:-1]:
+        candle["volume"] = 0
+
+    baseline_zero = analyze_candles(candles)
+    assert baseline_zero["status"] == "insufficient_data"
+    assert baseline_zero["trade_signal"] is None
+    assert "zero_latest_or_baseline_volume" in baseline_zero["data_quality_flags"]
+
+
+def test_score_opportunity_never_confirms_zero_atr_or_zero_volume_data():
+    from app.scanner import score_opportunity
+
+    invalid_quality = {
+        "status": "insufficient_data",
+        "setup": None,
+        "technical_score": None,
+        "trade_signal": None,
+    }
+    healthy_bullish = {
+        "status": "analyzed",
+        "setup": "watch_long",
+        "technical_score": 90,
+    }
+
+    score, classification, _ = score_opportunity(
+        invalid_quality, healthy_bullish, "buy_side", 0.6
+    )
+
+    assert score is None
+    assert classification == "technical_data_unavailable"
