@@ -68,7 +68,7 @@ async def scan_nobitex_multiple(
         raise HTTPException(status_code=400, detail="حداقل یک نماد وارد کنید.")
     if len(requested) > 20:
         raise HTTPException(status_code=400, detail="در هر درخواست حداکثر ۲۰ نماد مجاز است.")
-    if any(not item.isalnum() or len(item) > 24 for item in requested):
+    if any(not all(ch.isalnum() or ch == '_' for ch in item) or len(item) > 24 for item in requested):
         raise HTTPException(status_code=400, detail="یکی از نمادها نامعتبر است.")
 
     results = []
@@ -691,7 +691,7 @@ def paper_journal():
 @app.post("/paper/open")
 def paper_open(request: PaperOpenRequest):
     symbol = request.symbol.strip().upper()
-    if not symbol.isalnum() or len(symbol) > 24:
+    if not all(ch.isalnum() or ch == '_' for ch in symbol) or len(symbol) > 24:
         raise HTTPException(status_code=400, detail="نماد نامعتبر است.")
     if request.stop >= request.entry:
         raise HTTPException(status_code=400, detail="برای موقعیت خرید، حد ضرر باید پایین‌تر از ورود باشد.")
