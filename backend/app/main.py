@@ -105,6 +105,80 @@ def _timeframe_snapshot_freshness(resolution: str, now_ts: int, latest_close_tim
         "is_fresh": 0 <= age_seconds <= max_age_seconds,
     }
 
+
+def _compact_opportunity_result(item: dict[str, Any]) -> dict[str, Any]:
+    """Return a phone-friendly summary without dropping safety-relevant scan outcomes."""
+    technical = item.get("technical_analysis") or {}
+    compact_timeframes = {}
+    for key in ("5m", "15m"):
+        frame = technical.get(key)
+        if not isinstance(frame, dict):
+            compact_timeframes[key] = None
+            continue
+        compact_timeframes[key] = {
+            field: frame.get(field)
+            for field in (
+                "status", "last_close", "rsi14", "ema20", "ema50",
+                "volume_ratio_vs_20", "technical_score", "setup",
+                "entry_reference", "suggested_stop_reference",
+                "suggested_target_reference", "theoretical_quantity",
+                "theoretical_position_value_toman", "theoretical_planned_loss_toman",
+                "snapshot_age_seconds", "message",
+            )
+            if field in frame
+        }
+    persistence = item.get("pressure_persistence") or {}
+    return {
+        "symbol": item.get("symbol"),
+        "classification": item.get("classification"),
+        "classification_label": item.get("classification_label"),
+        "opportunity_score": item.get("opportunity_score"),
+        "spread_percent": item.get("spread_percent"),
+        "estimated_total_cost_percent": item.get("estimated_total_cost_percent"),
+        "min_side_notional_top10": item.get("min_side_notional_top10"),
+        "orderbook_imbalance": item.get("orderbook_imbalance"),
+        "orderbook_pressure": item.get("orderbook_pressure"),
+        "persistent_buy_pressure": persistence.get("persistent_buy_pressure", False),
+        "consecutive_buy_scans": persistence.get("consecutive_buy_scans", 0),
+        "timeframe_alignment_status": item.get("timeframe_alignment_status"),
+        "entry_price_alignment_status": item.get("entry_price_alignment_status"),
+        "timeframes": compact_timeframes,
+        "trade_signal": None,
+    }
+
+
+def _compact_opportunity_report(report: dict[str, Any]) -> dict[str, Any]:
+    """Build a compact scan report suitable for mobile browsers and chat."""
+    capacity = report.get("paper_account_capacity") or {}
+    return {
+        "report_type": "compact_opportunity_summary",
+        "exchange": report.get("exchange"),
+        "quote_currency": report.get("quote_currency"),
+        "available_market_count": report.get("available_market_count"),
+        "observed_market_count": report.get("observed_market_count"),
+        "orderbook_candidate_count": report.get("orderbook_candidate_count"),
+        "orderbook_shortlist_count": report.get("orderbook_shortlist_count"),
+        "technical_analysis_count": report.get("technical_analysis_count"),
+        "technical_status_counts": report.get("technical_status_counts"),
+        "technical_classification_counts": report.get("technical_classification_counts"),
+        "confirmed_multi_timeframe_watch_count": report.get("confirmed_multi_timeframe_watch_count"),
+        "paper_account_capacity": {
+            key: capacity.get(key)
+            for key in (
+                "cash_available_toman", "daily_realized_loss_toman",
+                "remaining_daily_risk_budget_toman", "current_open_risk_toman",
+                "remaining_open_risk_budget_toman", "per_trade_risk_budget_available_toman",
+                "max_position_value_toman", "open_position_count",
+                "open_position_slots_remaining",
+            )
+        },
+        "filters": report.get("filters"),
+        "results": [_compact_opportunity_result(item) for item in report.get("results", [])],
+        "trading_mode": "paper",
+        "live_trading_enabled": False,
+        "message": "گزارش خلاصه موبایلی است؛ تحلیل اصلی ۵ و ۱۵ دقیقه حفظ شده. هیچ سفارش واقعی ارسال نمی‌شود و trade_signal همیشه خالی است.",
+    }
+
 class SizingRequest(BaseModel):
     entry: float = Field(gt=0, allow_inf_nan=False)
     stop: float = Field(gt=0, allow_inf_nan=False)
@@ -292,6 +366,7 @@ async def scan_nobitex_opportunities(
     min_side_notional: float = Query(0, ge=0),
     fee_percent_per_side: float = Query(0.25, ge=0.01, le=5, description="برآورد محافظه‌کارانه کارمزد هر سمت؛ نرخ واقعی حساب را جایگزین کنید"),
     slippage_buffer_percent: float = Query(0.1, ge=0.01, le=10, description="حاشیه لغزش تخمینی رفت‌وبرگشت؛ صفر مجاز نیست"),
+    view: str = Query("full", pattern="^(full|summary)$", description="summary برای خروجی سبک موبایلی؛ full برای جزئیات کامل"),
 ):
     """Read-only opportunity screening with 5m/15m confirmation; never emits orders."""
     quote = quote.strip().upper()
@@ -595,7 +670,7 @@ async def scan_nobitex_opportunities(
     confirmed_count = sum(
         1 for item in ranked if item.get("classification") == "multi_timeframe_watch_long"
     )
-    return {
+    response = {
         "exchange": "nobitex",
         "quote_currency": quote,
         "available_market_count": sum(1 for symbol in all_books if symbol.endswith(quote)),
@@ -652,6 +727,9 @@ async def scan_nobitex_opportunities(
         "timeframe_freshness_policy": {"5m_max_age_seconds": 600, "15m_max_age_seconds": 900, "max_snapshot_skew_seconds": MAX_TIMEFRAME_SKEW_SECONDS, "method": "latest_closed_candle_per_timeframe"},
         "message": "به‌صورت پیش‌فرض تا ۴۰ نماد منتخب با دو تایم‌فریم ۵ و ۱۵ دقیقه بررسی می‌شوند؛ درخواست‌های تاریخچه کندل حداکثر ۵تایی هم‌زمان‌اند و خطاهای موقت تا دو بار دوباره امتحان می‌شوند. داده نامعتبر، ناکافی، خطای دریافت و نبود setup جداگانه گزارش می‌شوند. سابقه فشار خرید در حافظه فرایند نگهداری می‌شود و با restart پاک می‌شود. خروجی صرفاً پایش است؛ هیچ سفارش واقعی ارسال نمی‌شود.",
     }
+    if view == "summary":
+        return _compact_opportunity_report(response)
+    return response
 
 
 @app.get("/analysis/nobitex/{symbol}")
