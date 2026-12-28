@@ -292,3 +292,14 @@ def test_sell_side_pressure_is_a_hard_veto_for_bullish_confirmation():
 
     _, balanced_classification, _ = score_opportunity(bullish, bullish, "balanced", 0.6)
     assert balanced_classification == "multi_timeframe_watch_long"
+
+
+
+def test_score_opportunity_rejects_unavailable_timeframe_data():
+    from app.scanner import score_opportunity
+
+    bullish = {"status": "analyzed", "setup": "watch_long", "technical_score": 90}
+    unavailable = {"status": "unavailable", "setup": None, "technical_score": None}
+    score, classification, _ = score_opportunity(bullish, unavailable, "buy_side", 0.6)
+    assert score is None
+    assert classification == "technical_data_unavailable"
