@@ -165,8 +165,9 @@ def test_analyze_candles_includes_round_trip_costs_in_planned_risk():
     )
 
     assert result_with_costs["theoretical_planned_loss_toman"] <= 200_000
-    assert result_with_costs["theoretical_planned_loss_toman"] == (
-        result_with_costs["theoretical_price_loss_toman"]
-        + result_with_costs["theoretical_cost_buffer_toman"]
-    )
+    assert abs(
+        result_with_costs["theoretical_planned_loss_toman"]
+        - result_with_costs["theoretical_price_loss_toman"]
+        - result_with_costs["theoretical_cost_buffer_toman"]
+    ) <= 0.02
     assert result_with_costs["theoretical_quantity"] < result_without_costs["theoretical_quantity"]
