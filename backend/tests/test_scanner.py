@@ -171,3 +171,53 @@ def test_analyze_candles_includes_round_trip_costs_in_planned_risk():
         - result_with_costs["theoretical_cost_buffer_toman"]
     ) <= 0.02
     assert result_with_costs["theoretical_quantity"] < result_without_costs["theoretical_quantity"]
+
+
+
+def test_analyze_candles_splits_round_trip_slippage_across_entry_and_exit():
+    candles = _bullish_candles_for_sizing_test()
+    result = analyze_candles(
+        candles,
+        risk_budget_toman=200_000,
+        available_cash_toman=10_000_000,
+        entry_price_override=125,
+        fee_percent_per_side=0.2,
+        slippage_buffer_percent=0.1,
+    )
+
+    assert result["setup"] == "watch_long"
+    stop = result["suggested_stop_reference"]
+    expected_fee_per_unit = (125 + stop) * 0.002
+    expected_slippage_per_unit = (125 + stop) * 0.001 / 2
+    assert abs(result["estimated_fee_cost_per_unit"] - expected_fee_per_unit) < 1e-8
+    assert abs(result["estimated_slippage_cost_per_unit"] - expected_slippage_per_unit) < 1e-8
+    assert result["theoretical_planned_loss_toman"] <= 200_000
+
+
+def test_analyze_candles_never_exceeds_cash_exposure_or_risk_caps_after_rounding():
+    candles = _bullish_candles_for_sizing_test()
+    cash = 100_000.0
+    exposure_cap = 25_000.0
+    risk_cap = 50_000.0
+    result = analyze_candles(
+        candles,
+        risk_budget_toman=200_000,
+        available_cash_toman=cash,
+        available_risk_budget_toman=risk_cap,
+        entry_price_override=125,
+        max_position_value_toman=exposure_cap,
+        fee_percent_per_side=0.25,
+        slippage_buffer_percent=0.1,
+    )
+
+    assert result["theoretical_position_value_toman"] <= exposure_cap
+    assert result["theoretical_position_value_toman"] <= cash
+    assert result["theoretical_planned_loss_toman"] <= risk_cap
+
+
+def test_api_json_response_declares_utf8_charset_and_preserves_persian():
+    from app.main import UTF8JSONResponse
+
+    response = UTF8JSONResponse({"message": "متن فارسی"})
+    assert response.headers["content-type"] == "application/json; charset=utf-8"
+    assert "متن فارسی" in response.body.decode("utf-8")
