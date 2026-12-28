@@ -351,10 +351,19 @@ async def scan_nobitex_opportunities(
         else:
             five_history, fifteen_history = histories
             common_close_time = min(five_history[1], fifteen_history[1])
-            five_min, fifteen_min = await asyncio.gather(
-                inspect_timeframe(symbol, "5", candidate_cash, best_ask, five_history, common_close_time),
-                inspect_timeframe(symbol, "15", candidate_cash, best_ask, fifteen_history, common_close_time),
-            )
+            snapshot_age_seconds = int(datetime.now(timezone.utc).timestamp()) - common_close_time
+            if snapshot_age_seconds > timeframe_seconds["5"] * 3:
+                stale_message = "زمان مشترک بسته‌شدن دو تایم‌فریم بیش از ۱۵ دقیقه قدیمی است."
+                five_min = {"status": "unavailable", "trade_signal": None, "resolution": "5", "message": stale_message}
+                fifteen_min = {"status": "unavailable", "trade_signal": None, "resolution": "15", "message": stale_message}
+            else:
+                five_min, fifteen_min = await asyncio.gather(
+                    inspect_timeframe(symbol, "5", candidate_cash, best_ask, five_history, common_close_time),
+                    inspect_timeframe(symbol, "15", candidate_cash, best_ask, fifteen_history, common_close_time),
+                )
+                for timeframe_result in (five_min, fifteen_min):
+                    if timeframe_result.get("status") == "analyzed":
+                        timeframe_result["snapshot_age_seconds"] = snapshot_age_seconds
         item["technical_analysis"] = {"5m": five_min, "15m": fifteen_min}
         both_analyzed = (five_min.get("status") == "analyzed"
                          and fifteen_min.get("status") == "analyzed"
