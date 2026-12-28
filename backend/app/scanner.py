@@ -202,6 +202,26 @@ def analyze_candles(
     average_volume = sum(recent_volumes) / len(recent_volumes) if recent_volumes else 0.0
     volume_ratio = (volumes[-1] / average_volume) if average_volume > 0 else None
 
+    # A technically calculated result is not necessarily safe to score.
+    # Reject flat/no-range candles (no usable ATR) and a zero-volume latest
+    # candle or zero-volume recent baseline before any setup can be confirmed.
+    if atr14 is None or atr14 <= 0:
+        return {
+            "status": "insufficient_data",
+            "candle_count": len(candles),
+            "trade_signal": None,
+            "message": "دامنه نوسان معتبر نیست (ATR صفر یا ناموجود)؛ این نماد از امتیازدهی و تأیید ورود کنار گذاشته شد.",
+            "data_quality_flags": ["non_positive_atr"],
+        }
+    if volumes[-1] <= 0 or average_volume <= 0:
+        return {
+            "status": "insufficient_data",
+            "candle_count": len(candles),
+            "trade_signal": None,
+            "message": "حجم کندل آخر یا میانگین حجم ۲۰ کندل قبلی صفر است؛ داده برای تأیید ورود کافی نیست.",
+            "data_quality_flags": ["zero_latest_or_baseline_volume"],
+        }
+
     bullish_trend = last_close > ema20 > ema50
     score = 0
     reasons = []
