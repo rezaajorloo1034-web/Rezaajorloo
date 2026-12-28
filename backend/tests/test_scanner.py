@@ -221,3 +221,17 @@ def test_api_json_response_declares_utf8_charset_and_preserves_persian():
     response = UTF8JSONResponse({"message": "متن فارسی"})
     assert response.headers["content-type"] == "application/json; charset=utf-8"
     assert "متن فارسی" in response.body.decode("utf-8")
+
+
+def test_analyze_candles_rejects_duplicate_or_out_of_order_timestamps():
+    candles = _bullish_candles_for_sizing_test()
+    duplicate = [dict(candle) for candle in candles]
+    duplicate[-1]["time"] = duplicate[-2]["time"]
+    result_duplicate = analyze_candles(duplicate)
+    assert result_duplicate["status"] == "invalid_data"
+    assert "زمان کندل‌ها" in result_duplicate["message"]
+
+    out_of_order = [dict(candle) for candle in candles]
+    out_of_order[-1]["time"] = out_of_order[-2]["time"] - 300
+    result_out_of_order = analyze_candles(out_of_order)
+    assert result_out_of_order["status"] == "invalid_data"
