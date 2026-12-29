@@ -17,6 +17,10 @@ def _paper_post(path, **kwargs):
 
 def _isolated_paper_account(monkeypatch, cash=50_000_000.0):
     monkeypatch.setattr(main, "PAPER_API_TOKEN", "test-paper-token")
+    # Unit tests emulate an initialized durable store; database writes are isolated.
+    monkeypatch.setattr(main, "DATABASE_URL", "postgresql://unit-test")
+    monkeypatch.setattr(main, "PAPER_STORAGE_MODE", "postgresql")
+    monkeypatch.setattr(main, "_persist_paper_account", lambda: None)
     account = {
         "starting_capital_toman": 50_000_000.0,
         "cash_toman": cash,
@@ -231,3 +235,31 @@ def test_cumulative_open_risk_never_exceeds_account_limit(monkeypatch):
         float(position["planned_loss_toman"])
         for position in account["positions"].values()
     ) <= 250_000.0
+
+
+def test_paper_open_fails_closed_without_durable_storage(monkeypatch):
+    _isolated_paper_account(monkeypatch)
+    monkeypatch.setattr(main, "DATABASE_URL", "")
+    monkeypatch.setattr(main, "PAPER_STORAGE_MODE", "memory_fallback")
+
+    response = _paper_post("/paper/open", json={
+        "symbol": "BTCIRT",
+        "entry": 1_000,
+        "stop": 900,
+        "target": 1_200,
+    })
+
+    assert response.status_code == 503
+    assert "PostgreSQL پایدار" in response.json()["detail"]
+
+
+def test_automatic_paper_entries_are_disabled_without_durable_storage(monkeypatch):
+    monkeypatch.setattr(main, "DATABASE_URL", "")
+    monkeypatch.setattr(main, "PAPER_STORAGE_MODE", "memory_fallback")
+
+    status = main.paper_automation_status()
+
+    assert status["automatic_market_scanning"] is True
+    assert status["automatic_paper_entries"] is False
+    assert status["paper_entry_block_reason"] == "durable_postgresql_storage_required"
+    assert main._paper_storage_is_durable() is False
