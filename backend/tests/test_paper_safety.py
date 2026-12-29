@@ -188,3 +188,11 @@ def test_paper_close_reports_net_pnl_consistent_with_cash_and_costs(monkeypatch)
     assert "کارمزد ورود و خروج" in closed.json()["message"]
     assert account["positions"] == {}
 
+
+
+def test_new_paper_account_starts_with_clean_performance_history():
+    assert main.PAPER_ACCOUNT["starting_capital_toman"] == 50_000_000.0
+    assert main.PAPER_ACCOUNT["cash_toman"] == 50_000_000.0
+    assert main.PAPER_ACCOUNT["positions"] == {}
+    assert main.PAPER_ACCOUNT["journal"] == []
+    assert main.PAPER_ACCOUNT["next_trade_id"] == 1
