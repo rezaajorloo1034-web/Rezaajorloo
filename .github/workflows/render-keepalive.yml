@@ -1,6 +1,8 @@
 name: Render free service keepalive
 
 on:
+  push:
+    branches: [main]
   schedule:
     - cron: "*/10 * * * *"
   workflow_dispatch:
