@@ -134,3 +134,19 @@ def test_paper_dashboard_combines_live_status_and_account(monkeypatch):
     assert result["monitor"]["open_position_count"] == 1
     assert result["live_trading_enabled"] is False
     assert result["notification_delivery"]["push_notifications_enabled"] is False
+
+
+def test_telegram_notification_status_never_exposes_secrets(monkeypatch):
+    monkeypatch.setattr(main, "TELEGRAM_BOT_TOKEN", "secret-token")
+    monkeypatch.setattr(main, "TELEGRAM_CHAT_ID", "123456")
+    result = main.paper_notifications_status()
+    assert result["configured"] is True
+    assert result["provider"] == "telegram"
+    assert "secret-token" not in str(result)
+    assert "123456" not in str(result)
+
+
+def test_telegram_alert_is_safely_disabled_without_configuration(monkeypatch):
+    monkeypatch.setattr(main, "TELEGRAM_BOT_TOKEN", "")
+    monkeypatch.setattr(main, "TELEGRAM_CHAT_ID", "")
+    assert asyncio.run(main._send_telegram_alert("test")) is False
