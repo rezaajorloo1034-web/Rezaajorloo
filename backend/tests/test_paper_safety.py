@@ -263,3 +263,39 @@ def test_automatic_paper_entries_are_disabled_without_durable_storage(monkeypatc
     assert status["automatic_paper_entries"] is False
     assert status["paper_entry_block_reason"] == "durable_postgresql_storage_required"
     assert main._paper_storage_is_durable() is False
+
+
+def test_paper_ledger_reconciliation_matches_open_and_closed_cash_flows(monkeypatch):
+    _isolated_paper_account(monkeypatch)
+
+    initial = main._paper_ledger_reconciliation()
+    assert initial["is_consistent"] is True
+    assert initial["difference_toman"] == 0
+
+    opened = _paper_post("/paper/open", json={
+        "symbol": "BTCIRT",
+        "entry": 1_000,
+        "stop": 900,
+        "target": 1_200,
+    })
+    assert opened.status_code == 200
+    after_open = main._paper_ledger_reconciliation()
+    assert after_open["is_consistent"] is True
+    assert after_open["open_entry_fees_toman"] > 0
+
+    trade_id = opened.json()["trade"]["trade_id"]
+    closed = _paper_post(f"/paper/close/{trade_id}", json={"exit_price": 1_100})
+    assert closed.status_code == 200
+    after_close = main._paper_ledger_reconciliation()
+    assert after_close["is_consistent"] is True
+    assert after_close["realized_pnl_toman"] == closed.json()["trade"]["realized_pnl_toman"]
+
+
+def test_paper_ledger_reconciliation_flags_unexplained_cash_difference(monkeypatch):
+    account = _isolated_paper_account(monkeypatch)
+    account["cash_toman"] -= 1_000
+
+    result = main._paper_ledger_reconciliation()
+
+    assert result["is_consistent"] is False
+    assert result["difference_toman"] == -1_000
