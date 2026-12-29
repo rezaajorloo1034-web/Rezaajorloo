@@ -1103,8 +1103,11 @@ async def _paper_monitor_loop():
             PAPER_MONITOR_STATE["last_error"] = None
             PAPER_MONITOR_STATE["last_closed_trades"] = closed_this_cycle
         except Exception as exc:
-            # Keep the background task alive; expose a concise diagnostic.
-            PAPER_MONITOR_STATE["last_error"] = str(exc)[:300]
+            # Keep the background task alive; alert only when the error changes.
+            error_text = str(exc)[:300]
+            if error_text != PAPER_MONITOR_STATE.get("last_error"):
+                await _send_telegram_alert(f"⚠️ خطا در پایش معاملات آزمایشی همراه‌تریدر:\n{error_text}")
+            PAPER_MONITOR_STATE["last_error"] = error_text
         await asyncio.sleep(PAPER_MONITOR_INTERVAL_SECONDS)
 
 
@@ -1457,7 +1460,10 @@ async def _automatic_scan_cycle() -> None:
                 "auto_opened_count": len(opened),
             }
         except Exception as exc:
-            PAPER_AUTO_SCAN_STATE["last_error"] = str(exc)[:300]
+            error_text = str(exc)[:300]
+            if error_text != PAPER_AUTO_SCAN_STATE.get("last_error"):
+                await _send_telegram_alert(f"⚠️ خطا در اسکن خودکار بازار همراه‌تریدر:\n{error_text}")
+            PAPER_AUTO_SCAN_STATE["last_error"] = error_text
             PAPER_AUTO_SCAN_STATE["last_completed_at"] = datetime.now(timezone.utc).isoformat()
 
 
