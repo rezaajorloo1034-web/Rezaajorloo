@@ -3,6 +3,7 @@ import os
 import math
 import threading
 import hmac
+import httpx
 from datetime import datetime, timezone
 from typing import Any
 
@@ -47,6 +48,41 @@ PAPER_MAX_POSITION_EXPOSURE_PERCENT = 25.0
 PAPER_FEE_PERCENT_PER_SIDE = 0.25
 PAPER_SLIPPAGE_BUFFER_PERCENT_ROUND_TRIP = 0.10
 PAPER_API_TOKEN = os.getenv("PAPER_API_TOKEN", "").strip()
+
+
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+
+
+async def _send_telegram_alert(message: str) -> bool:
+    """Send a short operational alert; never expose credentials in logs or responses."""
+    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        return False
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            response = await client.post(
+                url,
+                json={"chat_id": TELEGRAM_CHAT_ID, "text": message, "disable_web_page_preview": True},
+            )
+            response.raise_for_status()
+            payload = response.json()
+            return bool(payload.get("ok"))
+    except (httpx.HTTPError, ValueError):
+        return False
+
+
+def _telegram_notification_status() -> dict[str, Any]:
+    configured = bool(TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID)
+    return {
+        "provider": "telegram",
+        "configured": configured,
+        "bot_token_configured": bool(TELEGRAM_BOT_TOKEN),
+        "chat_id_configured": bool(TELEGRAM_CHAT_ID),
+        "delivery": "enabled" if configured else "awaiting_render_environment_variables",
+        "required_environment_variables": ["TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"],
+        "message": "برای دریافت اعلان فوری، ربات تلگرام باید با BotFather ساخته شود، کاربر باید یک پیام به آن بفرستد و دو متغیر محیطی در Render تنظیم شوند." if not configured else "ارسال اعلان تلگرام پیکربندی شده است.",
+    }
 
 
 def require_paper_api_token(authorization: str | None = Header(default=None)):
@@ -1056,12 +1092,22 @@ async def _paper_monitor_loop():
                             "exit_reason": reason,
                             "realized_pnl_toman": closed["realized_pnl_toman"],
                         })
+                        await _send_telegram_alert(
+                            f"🔔 معامله آزمایشی بسته شد: {snapshot['symbol']}\n"
+                            f"علت: {'حد سود' if reason == 'take_profit' else 'حد ضرر'}\n"
+                            f"قیمت خروج: {executable_bid:,.8g}\n"
+                            f"سود/زیان خالص تخمینی: {closed['realized_pnl_toman']:,.0f} تومان\n"
+                            f"شناسه معامله: {trade_id}"
+                        )
             PAPER_MONITOR_STATE["last_check_at"] = datetime.now(timezone.utc).isoformat()
             PAPER_MONITOR_STATE["last_error"] = None
             PAPER_MONITOR_STATE["last_closed_trades"] = closed_this_cycle
         except Exception as exc:
-            # Keep the background task alive; expose a concise diagnostic.
-            PAPER_MONITOR_STATE["last_error"] = str(exc)[:300]
+            # Keep the background task alive; alert only when the error changes.
+            error_text = str(exc)[:300]
+            if error_text != PAPER_MONITOR_STATE.get("last_error"):
+                await _send_telegram_alert(f"⚠️ خطا در پایش معاملات آزمایشی همراه‌تریدر:\n{error_text}")
+            PAPER_MONITOR_STATE["last_error"] = error_text
         await asyncio.sleep(PAPER_MONITOR_INTERVAL_SECONDS)
 
 
@@ -1150,6 +1196,48 @@ def paper_journal():
         "count": len(PAPER_ACCOUNT["journal"]),
         "live_trading_enabled": False,
     }
+
+@app.get("/paper/notifications/status")
+def paper_notifications_status():
+    return {
+        **_telegram_notification_status(),
+        "live_trading_enabled": False,
+    }
+
+
+@app.post("/paper/notifications/test", dependencies=[Depends(require_paper_api_token)])
+async def paper_notifications_test():
+    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        raise HTTPException(
+            status_code=503,
+            detail="برای تست اعلان، TELEGRAM_BOT_TOKEN و TELEGRAM_CHAT_ID را در Environment سرویس Render تنظیم کنید.",
+        )
+    sent = await _send_telegram_alert("✅ اتصال اعلان‌های همراه‌تریدر برقرار است. این یک پیام آزمایشی Paper Trading است.")
+    if not sent:
+        raise HTTPException(status_code=502, detail="ارسال پیام تلگرام ناموفق بود؛ تنظیمات ربات و دسترسی شبکه را بررسی کنید.")
+    return {"sent": True, "provider": "telegram", "live_trading_enabled": False}
+
+
+@app.get("/paper/dashboard")
+def paper_dashboard():
+    """Single read-only endpoint for the complete current paper-trading situation."""
+    account = paper_account()
+    journal = paper_journal()
+    closed_trades = journal.get("trades", [])
+    realized_pnl = sum(float(item.get("realized_pnl_toman", 0.0)) for item in closed_trades)
+    return {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "mode": "paper",
+        "automation": paper_automation_status(),
+        "monitor": paper_monitor_status(),
+        "account": account,
+        "closed_trade_count": len(closed_trades),
+        "realized_pnl_toman": round(realized_pnl, 2),
+        "recent_closed_trades": closed_trades[-10:],
+        "live_trading_enabled": False,
+        "notification_delivery": _telegram_notification_status()
+    }
+
 
 @app.post("/paper/open", dependencies=[Depends(require_paper_api_token)])
 def paper_open(request: PaperOpenRequest):
@@ -1331,6 +1419,18 @@ async def _automatic_scan_cycle() -> None:
                 result = await _auto_open_paper_candidate_async(item)
                 if result:
                     opened.append(result)
+                    trade = result["trade"]
+                    await _send_telegram_alert(
+                        f"🟢 معامله آزمایشی جدید باز شد: {trade['symbol']}\n"
+                        f"ورود: {trade['entry']:,.8g}\n"
+                        f"حد ضرر: {trade['stop']:,.8g}\n"
+                        f"حد سود: {trade['target']:,.8g}\n"
+                        f"ارزش موقعیت: {trade['position_value_toman']:,.0f} تومان\n"
+                        f"ریسک برنامه‌ریزی‌شده: {trade['planned_loss_toman']:,.0f} تومان\n"
+                        f"امتیاز فرصت: {result.get('opportunity_score', 0):.2f}\n"
+                        f"شناسه معامله: {trade['trade_id']}\n"
+                        "⚠️ این معامله فقط آزمایشی است و سفارش واقعی ارسال نشده است."
+                    )
                     break
             PAPER_AUTO_SCAN_STATE["scan_count"] += 1
             PAPER_AUTO_SCAN_STATE["last_completed_at"] = datetime.now(timezone.utc).isoformat()
@@ -1360,7 +1460,10 @@ async def _automatic_scan_cycle() -> None:
                 "auto_opened_count": len(opened),
             }
         except Exception as exc:
-            PAPER_AUTO_SCAN_STATE["last_error"] = str(exc)[:300]
+            error_text = str(exc)[:300]
+            if error_text != PAPER_AUTO_SCAN_STATE.get("last_error"):
+                await _send_telegram_alert(f"⚠️ خطا در اسکن خودکار بازار همراه‌تریدر:\n{error_text}")
+            PAPER_AUTO_SCAN_STATE["last_error"] = error_text
             PAPER_AUTO_SCAN_STATE["last_completed_at"] = datetime.now(timezone.utc).isoformat()
 
 
