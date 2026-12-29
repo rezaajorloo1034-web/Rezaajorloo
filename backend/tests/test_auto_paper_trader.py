@@ -1,0 +1,119 @@
+import asyncio
+
+from fastapi import HTTPException
+
+import app.main as main
+
+
+def _candidate(score=85.0):
+    return {
+        "symbol": "TESTIRT",
+        "best_ask": 1001.0,
+        "classification": "multi_timeframe_watch_long",
+        "opportunity_score": score,
+        "estimated_total_cost_percent": 0.8,
+        "orderbook_pressure": "buy_side",
+        "pressure_persistence": {
+            "persistent_buy_pressure": True,
+            "consecutive_buy_scans": 3,
+        },
+        "timeframe_alignment_status": "within_15m_skew_limit",
+        "entry_price_alignment_status": "aligned",
+        "technical_analysis": {
+            "5m": {
+                "status": "analyzed",
+                "setup": "watch_long",
+                "suggested_stop_reference": 950.0,
+                "suggested_target_reference": 1100.0,
+            },
+            "15m": {
+                "status": "analyzed",
+                "setup": "watch_long",
+                "volume_ratio_vs_20": 1.1,
+                "suggested_stop_reference": 940.0,
+                "suggested_target_reference": 1200.0,
+            },
+        },
+    }
+
+
+def _isolated_account(monkeypatch):
+    account = {
+        "starting_capital_toman": 50_000_000.0,
+        "cash_toman": 50_000_000.0,
+        "positions": {},
+        "journal": [],
+        "next_trade_id": 1,
+    }
+    monkeypatch.setattr(main, "PAPER_ACCOUNT", account)
+    monkeypatch.setattr(main, "_persist_paper_account", lambda: None)
+    return account
+
+
+def test_auto_paper_entry_requires_strict_confirmation(monkeypatch):
+    account = _isolated_account(monkeypatch)
+
+    async def should_not_fetch(_symbol):
+        raise AssertionError("unqualified candidates must not reach the exchange recheck")
+
+    monkeypatch.setattr(main, "get_nobitex_orderbook", should_not_fetch)
+    candidate = _candidate(score=79.99)
+
+    result = asyncio.run(main._auto_open_paper_candidate_async(candidate))
+
+    assert result is None
+    assert account["positions"] == {}
+
+
+def test_auto_paper_entry_rechecks_market_and_applies_risk_limits(monkeypatch):
+    account = _isolated_account(monkeypatch)
+
+    async def fresh_book(_symbol):
+        return {
+            "exchange": "nobitex",
+            "symbol": "TESTIRT",
+            "bids": [{"price": 999.0, "amount": 30_000.0}],
+            "asks": [{"price": 1001.0, "amount": 30_000.0}],
+        }
+
+    monkeypatch.setattr(main, "get_nobitex_orderbook", fresh_book)
+    result = asyncio.run(main._auto_open_paper_candidate_async(_candidate()))
+
+    assert result is not None
+    assert result["live_trading_enabled"] is False
+    trade = result["trade"]
+    assert trade["symbol"] == "TESTIRT"
+    assert trade["entry"] == 1001.0
+    assert trade["stop"] == 950.0
+    assert trade["target"] == 1100.0
+    assert trade["planned_loss_toman"] <= 180_000.0
+    assert trade["position_value_toman"] <= 12_500_000.0
+    assert len(account["positions"]) == 1
+
+
+def test_auto_paper_entry_rejects_stale_or_thin_recheck(monkeypatch):
+    account = _isolated_account(monkeypatch)
+
+    async def thin_book(_symbol):
+        return {
+            "exchange": "nobitex",
+            "symbol": "TESTIRT",
+            "bids": [{"price": 999.0, "amount": 100.0}],
+            "asks": [{"price": 1001.0, "amount": 100.0}],
+        }
+
+    monkeypatch.setattr(main, "get_nobitex_orderbook", thin_book)
+    result = asyncio.run(main._auto_open_paper_candidate_async(_candidate()))
+
+    assert result is None
+    assert account["positions"] == {}
+
+
+def test_automatic_scan_status_exposes_paper_only_policy():
+    response = main.paper_automation_status()
+
+    assert response["automatic_market_scanning"] is True
+    assert response["automatic_paper_entries"] is True
+    assert response["mode"] == "paper"
+    assert response["live_trading_enabled"] is False
+    assert response["entry_policy"]["required_consecutive_buy_scans"] == 3

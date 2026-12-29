@@ -24,8 +24,11 @@ This is an early server-side foundation for the crypto scanner.
 - `GET /market/ramzinex/{pair_id}` — provisional public order book.
 - `GET /scan/ramzinex/{pair_id}` — top-of-book spread and order-book imbalance metrics.
 - `GET /exchanges/status` — adapter status and safety mode.
+- `GET /paper/automation/status` — autonomous market-scan and paper-entry worker status, last scan summary, and safety gates.
 
-The scanner reports observed spread and top-10-level volume imbalance only. It does not generate a buy/sell recommendation. The Nobitex adapter converts IRT quoted prices from rial to toman. Ramzinex quote units remain raw until pair metadata is verified. Do not compare prices across exchanges until both quote currencies and units have been normalized.
+The on-service autonomous worker starts with the API, scans the full Nobitex IRT market every 60 seconds by default, analyzes the top 20 candidates on closed 5m/15m candles, and exposes its heartbeat at `/paper/automation/status`. It may open at most one paper position per scan cycle, and only after both timeframes, volume, three consecutive buy-pressure observations, price alignment, spread/depth, estimated costs, a fresh order-book recheck, and the account risk limits pass. It never submits exchange orders. A candidate that fails any gate remains watch-only. The worker and pressure history are in process memory; a restart resets their scan history. A sleeping/free hosting instance stops scanning until it wakes. For continuous uptime, use an always-on host or an external scheduler; this repository does not silently create a paid service.
+
+The Nobitex adapter converts IRT quoted prices from rial to toman. Ramzinex quote units remain raw until pair metadata is verified. Do not compare prices across exchanges until both quote currencies and units have been normalized.
 
 ## Run locally
 
