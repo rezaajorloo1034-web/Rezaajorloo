@@ -943,17 +943,13 @@ def _initialize_paper_storage():
             "SELECT starting_capital_toman, cash_toman, next_trade_id FROM paper_account WHERE id = 1"
         ).fetchone()
         if account is None:
-            # One-time import of the verified legacy paper balance and closed test trade.
+            # Start with a clean paper ledger; never import synthetic legacy P&L.
             conn.execute(
                 """
                 INSERT INTO paper_account (id, starting_capital_toman, cash_toman, next_trade_id)
-                VALUES (1, %s, %s, 2)
+                VALUES (1, %s, %s, 1)
                 """,
-                (PAPER_STARTING_CAPITAL_TOMAN, LEGACY_PAPER_CASH_TOMAN),
-            )
-            conn.execute(
-                "INSERT INTO paper_trades (trade_id, status, trade_data) VALUES (%s, %s, %s)",
-                ("1", "closed", Jsonb(LEGACY_CLOSED_TRADE)),
+                (PAPER_STARTING_CAPITAL_TOMAN, PAPER_STARTING_CAPITAL_TOMAN),
             )
         else:
             PAPER_ACCOUNT["starting_capital_toman"] = float(account[0])
