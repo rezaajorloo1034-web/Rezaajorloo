@@ -968,8 +968,13 @@ def _initialize_paper_storage():
     PAPER_STORAGE_MODE = "postgresql"
 
 
+def _paper_storage_is_durable() -> bool:
+    """Only PostgreSQL-backed paper ledgers are safe for automatic entries."""
+    return bool(DATABASE_URL) and PAPER_STORAGE_MODE == "postgresql"
+
+
 def _storage_description():
-    return "postgresql_persistent" if DATABASE_URL else "in_memory_fallback_database_not_configured"
+    return "postgresql_persistent" if _paper_storage_is_durable() else "in_memory_fallback_database_not_configured"
 
 # Background paper monitor: checks public Nobitex best-bid prices while the service is running.
 PAPER_MONITOR_INTERVAL_SECONDS = 10
@@ -1166,6 +1171,7 @@ def paper_account():
         "positions": positions,
         "live_trading_enabled": False,
         "persistence": _storage_description(),
+        "durable_storage_ready": _paper_storage_is_durable(),
     }
 
 @app.get("/paper/journal")
@@ -1226,6 +1232,11 @@ def paper_open(request: PaperOpenRequest):
 
 
 def _paper_open_locked(request: PaperOpenRequest):
+    if not _paper_storage_is_durable():
+        raise HTTPException(
+            status_code=503,
+            detail="ورود آزمایشی تا زمان اتصال و تأیید PostgreSQL پایدار مسدود است؛ داده حافظه موقت پس از راه‌اندازی مجدد از بین می‌رود.",
+        )
     symbol = request.symbol.strip().upper()
     if not all(ch.isalnum() or ch == '_' for ch in symbol) or len(symbol) > 24:
         raise HTTPException(status_code=400, detail="نماد نامعتبر است.")
@@ -1319,6 +1330,8 @@ def _paper_open_locked(request: PaperOpenRequest):
 
 async def _auto_open_paper_candidate_async(item: dict[str, Any]) -> dict[str, Any] | None:
     """Async wrapper keeps exchange I/O non-blocking before the synchronous risk-checked ledger write."""
+    if not _paper_storage_is_durable():
+        return None
     if item.get("classification") != "multi_timeframe_watch_long":
         return None
     score = item.get("opportunity_score")
@@ -1460,7 +1473,8 @@ def paper_automation_status():
         "worker_running": PAPER_AUTO_SCAN_TASK is not None and not PAPER_AUTO_SCAN_TASK.done(),
         "mode": "paper",
         "automatic_market_scanning": True,
-        "automatic_paper_entries": True,
+        "automatic_paper_entries": _paper_storage_is_durable(),
+        "paper_entry_block_reason": None if _paper_storage_is_durable() else "durable_postgresql_storage_required",
         "entry_policy": {
             "minimum_score": PAPER_AUTO_ENTRY_MIN_SCORE,
             "required_classification": "multi_timeframe_watch_long",
@@ -1471,7 +1485,7 @@ def paper_automation_status():
             "maximum_new_entries_per_scan": 1,
         },
         "live_trading_enabled": False,
-        "note": "اسکن خودکار و ورود فقط در دفتر آزمایشی است؛ سرویس باید بیدار باشد. توقف سرویس رایگان Render اجرای زمان‌بندی را متوقف می‌کند.",
+        "note": "اسکن بازار ادامه دارد؛ ورود آزمایشی فقط با ذخیره‌سازی دائمی PostgreSQL فعال می‌شود. توقف سرویس رایگان Render اجرای زمان‌بندی را متوقف می‌کند.",
     }
 
 
