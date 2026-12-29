@@ -966,6 +966,25 @@ PAPER_MONITOR_STATE = {
 }
 PAPER_MONITOR_TASK = None
 
+# Autonomous market scanning and paper execution. This never places exchange orders.
+PAPER_AUTO_SCAN_INTERVAL_SECONDS = max(30, int(os.getenv("PAPER_AUTO_SCAN_INTERVAL_SECONDS", "60")))
+PAPER_AUTO_SCAN_STATE = {
+    "enabled": True,
+    "interval_seconds": PAPER_AUTO_SCAN_INTERVAL_SECONDS,
+    "last_started_at": None,
+    "last_completed_at": None,
+    "last_error": None,
+    "scan_count": 0,
+    "last_scan_summary": None,
+    "last_auto_opened_trades": [],
+}
+PAPER_AUTO_SCAN_TASK = None
+PAPER_AUTO_SCAN_LOCK = asyncio.Lock()
+PAPER_AUTO_ENTRY_MIN_SCORE = 80.0
+PAPER_AUTO_MAX_ENTRY_DRIFT_PERCENT = 0.30
+PAPER_AUTO_MAX_ESTIMATED_COST_PERCENT = 1.0
+PAPER_AUTO_MIN_SIDE_DEPTH_TOMAN = 20_000_000.0
+
 
 def _close_paper_position(trade_id: str, exit_price: float, exit_reason: str):
     with PAPER_ACCOUNT_LOCK:
@@ -1047,22 +1066,26 @@ async def _paper_monitor_loop():
 
 @app.on_event("startup")
 async def start_paper_monitor():
-    global PAPER_MONITOR_TASK
+    global PAPER_MONITOR_TASK, PAPER_AUTO_SCAN_TASK
     _initialize_paper_storage()
     if PAPER_MONITOR_TASK is None or PAPER_MONITOR_TASK.done():
         PAPER_MONITOR_TASK = asyncio.create_task(_paper_monitor_loop())
+    if PAPER_AUTO_SCAN_TASK is None or PAPER_AUTO_SCAN_TASK.done():
+        PAPER_AUTO_SCAN_TASK = asyncio.create_task(_paper_auto_scan_loop())
 
 
 @app.on_event("shutdown")
 async def stop_paper_monitor():
-    global PAPER_MONITOR_TASK
-    if PAPER_MONITOR_TASK is not None:
-        PAPER_MONITOR_TASK.cancel()
-        try:
-            await PAPER_MONITOR_TASK
-        except asyncio.CancelledError:
-            pass
-        PAPER_MONITOR_TASK = None
+    global PAPER_MONITOR_TASK, PAPER_AUTO_SCAN_TASK
+    for task_name in ("PAPER_MONITOR_TASK", "PAPER_AUTO_SCAN_TASK"):
+        task = globals().get(task_name)
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            globals()[task_name] = None
 
 
 @app.get("/paper/security/status")
@@ -1224,6 +1247,213 @@ def _paper_open_locked(request: PaperOpenRequest):
         "message": "معامله فقط در حساب آزمایشی ثبت شد؛ محدودیت ریسک، ضریب ایمنی، سقف مواجهه و هزینه تخمینی لحاظ شده‌اند. هیچ سفارشی به صرافی ارسال نشده است.",
         "live_trading_enabled": False,
     }
+
+def _auto_open_paper_candidate(item: dict[str, Any]) -> dict[str, Any] | None:
+    """Open at most one strictly confirmed paper position using a freshly rechecked order book."""
+    if item.get("classification") != "multi_timeframe_watch_long":
+        return None
+    score = item.get("opportunity_score")
+    if not isinstance(score, (int, float)) or not math.isfinite(float(score)) or float(score) < PAPER_AUTO_ENTRY_MIN_SCORE:
+        return None
+    if item.get("timeframe_alignment_status") != "within_15m_skew_limit":
+        return None
+    if item.get("entry_price_alignment_status") != "aligned":
+        return None
+    if item.get("orderbook_pressure") != "buy_side":
+        return None
+    persistence = item.get("pressure_persistence") or {}
+    if persistence.get("persistent_buy_pressure") is not True or int(persistence.get("consecutive_buy_scans", 0)) < 3:
+        return None
+    if float(item.get("estimated_total_cost_percent") or float("inf")) > PAPER_AUTO_MAX_ESTIMATED_COST_PERCENT:
+        return None
+
+    technical = item.get("technical_analysis") or {}
+    five = technical.get("5m") or {}
+    fifteen = technical.get("15m") or {}
+    for frame in (five, fifteen):
+        if frame.get("status") != "analyzed" or frame.get("setup") != "watch_long":
+            return None
+    volume_ratio_15m = fifteen.get("volume_ratio_vs_20")
+    if not isinstance(volume_ratio_15m, (int, float)) or not math.isfinite(float(volume_ratio_15m)) or float(volume_ratio_15m) < 0.8:
+        return None
+
+    try:
+        # Conservative bracket: tighter of the two stops and nearer of the two targets.
+        stop = max(float(five["suggested_stop_reference"]), float(fifteen["suggested_stop_reference"]))
+        target = min(float(five["suggested_target_reference"]), float(fifteen["suggested_target_reference"]))
+        original_entry = float(item["best_ask"])
+        symbol = str(item["symbol"]).strip().upper()
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+    if not all(math.isfinite(value) and value > 0 for value in (stop, target, original_entry)):
+        return None
+    if not stop < original_entry < target:
+        return None
+
+    # Recheck executable market conditions immediately before paper entry.
+    try:
+        fresh_book = asyncio.run(get_nobitex_orderbook(symbol))
+    except RuntimeError:
+        # This helper is called from the running event loop; use the async wrapper below instead.
+        return None
+    except (NobitexDataError, ValueError):
+        return None
+    fresh = analyze_orderbook(fresh_book)
+    fresh_ask = fresh.get("best_ask")
+    if fresh.get("status") != "observed" or not isinstance(fresh_ask, (int, float)):
+        return None
+    if float(fresh.get("spread_percent") or float("inf")) > 0.5:
+        return None
+    if float(fresh.get("min_side_notional_top10") or 0) < PAPER_AUTO_MIN_SIDE_DEPTH_TOMAN:
+        return None
+    drift = abs(float(fresh_ask) - original_entry) / original_entry * 100.0
+    if drift > PAPER_AUTO_MAX_ENTRY_DRIFT_PERCENT:
+        return None
+    entry = float(fresh_ask)
+    if not stop < entry < target:
+        return None
+
+    request = PaperOpenRequest(symbol=symbol, entry=entry, stop=stop, target=target)
+    try:
+        with PAPER_ACCOUNT_LOCK:
+            result = _paper_open_locked(request)
+        return {
+            "trade": result["trade"],
+            "entry_recheck_drift_percent": round(drift, 5),
+            "classification": item.get("classification"),
+            "opportunity_score": score,
+            "live_trading_enabled": False,
+        }
+    except HTTPException:
+        return None
+
+
+async def _auto_open_paper_candidate_async(item: dict[str, Any]) -> dict[str, Any] | None:
+    """Async wrapper keeps exchange I/O non-blocking before the synchronous risk-checked ledger write."""
+    if item.get("classification") != "multi_timeframe_watch_long":
+        return None
+    score = item.get("opportunity_score")
+    if not isinstance(score, (int, float)) or not math.isfinite(float(score)) or float(score) < PAPER_AUTO_ENTRY_MIN_SCORE:
+        return None
+    if item.get("timeframe_alignment_status") != "within_15m_skew_limit" or item.get("entry_price_alignment_status") != "aligned":
+        return None
+    persistence = item.get("pressure_persistence") or {}
+    if item.get("orderbook_pressure") != "buy_side" or persistence.get("persistent_buy_pressure") is not True or int(persistence.get("consecutive_buy_scans", 0)) < 3:
+        return None
+    if float(item.get("estimated_total_cost_percent") or float("inf")) > PAPER_AUTO_MAX_ESTIMATED_COST_PERCENT:
+        return None
+    technical = item.get("technical_analysis") or {}
+    five, fifteen = technical.get("5m") or {}, technical.get("15m") or {}
+    if any(frame.get("status") != "analyzed" or frame.get("setup") != "watch_long" for frame in (five, fifteen)):
+        return None
+    volume_ratio_15m = fifteen.get("volume_ratio_vs_20")
+    if not isinstance(volume_ratio_15m, (int, float)) or not math.isfinite(float(volume_ratio_15m)) or float(volume_ratio_15m) < 0.8:
+        return None
+    try:
+        stop = max(float(five["suggested_stop_reference"]), float(fifteen["suggested_stop_reference"]))
+        target = min(float(five["suggested_target_reference"]), float(fifteen["suggested_target_reference"]))
+        original_entry = float(item["best_ask"])
+        symbol = str(item["symbol"]).strip().upper()
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+    if not all(math.isfinite(value) and value > 0 for value in (stop, target, original_entry)) or not stop < original_entry < target:
+        return None
+    try:
+        fresh_book = await get_nobitex_orderbook(symbol)
+    except (NobitexDataError, ValueError):
+        return None
+    fresh = analyze_orderbook(fresh_book)
+    fresh_ask = fresh.get("best_ask")
+    if fresh.get("status") != "observed" or not isinstance(fresh_ask, (int, float)):
+        return None
+    if float(fresh.get("spread_percent") or float("inf")) > 0.5:
+        return None
+    if float(fresh.get("min_side_notional_top10") or 0) < PAPER_AUTO_MIN_SIDE_DEPTH_TOMAN:
+        return None
+    drift = abs(float(fresh_ask) - original_entry) / original_entry * 100.0
+    entry = float(fresh_ask)
+    if drift > PAPER_AUTO_MAX_ENTRY_DRIFT_PERCENT or not stop < entry < target:
+        return None
+    try:
+        with PAPER_ACCOUNT_LOCK:
+            result = _paper_open_locked(PaperOpenRequest(symbol=symbol, entry=entry, stop=stop, target=target))
+        return {
+            "trade": result["trade"],
+            "entry_recheck_drift_percent": round(drift, 5),
+            "classification": item.get("classification"),
+            "opportunity_score": score,
+            "live_trading_enabled": False,
+        }
+    except HTTPException:
+        return None
+
+
+async def _automatic_scan_cycle() -> None:
+    async with PAPER_AUTO_SCAN_LOCK:
+        PAPER_AUTO_SCAN_STATE["last_started_at"] = datetime.now(timezone.utc).isoformat()
+        try:
+            report = await scan_nobitex_opportunities(
+                quote="IRT",
+                limit=20,
+                candle_limit=20,
+                countback=60,
+                max_spread_percent=0.5,
+                min_side_notional=PAPER_AUTO_MIN_SIDE_DEPTH_TOMAN,
+                fee_percent_per_side=PAPER_FEE_PERCENT_PER_SIDE,
+                slippage_buffer_percent=PAPER_SLIPPAGE_BUFFER_PERCENT_ROUND_TRIP,
+                view="full",
+            )
+            opened = []
+            # One new paper entry maximum per cycle; remaining candidates are re-evaluated next cycle.
+            for item in report.get("results", []):
+                result = await _auto_open_paper_candidate_async(item)
+                if result:
+                    opened.append(result)
+                    break
+            PAPER_AUTO_SCAN_STATE["scan_count"] += 1
+            PAPER_AUTO_SCAN_STATE["last_completed_at"] = datetime.now(timezone.utc).isoformat()
+            PAPER_AUTO_SCAN_STATE["last_error"] = None
+            PAPER_AUTO_SCAN_STATE["last_auto_opened_trades"] = opened
+            PAPER_AUTO_SCAN_STATE["last_scan_summary"] = {
+                "available_market_count": report.get("available_market_count"),
+                "observed_market_count": report.get("observed_market_count"),
+                "orderbook_candidate_count": report.get("orderbook_candidate_count"),
+                "technical_analysis_count": report.get("technical_analysis_count"),
+                "confirmed_multi_timeframe_watch_count": report.get("confirmed_multi_timeframe_watch_count"),
+                "technical_classification_counts": report.get("technical_classification_counts"),
+                "auto_opened_count": len(opened),
+            }
+        except Exception as exc:
+            PAPER_AUTO_SCAN_STATE["last_error"] = str(exc)[:300]
+            PAPER_AUTO_SCAN_STATE["last_completed_at"] = datetime.now(timezone.utc).isoformat()
+
+
+async def _paper_auto_scan_loop():
+    while True:
+        await _automatic_scan_cycle()
+        await asyncio.sleep(PAPER_AUTO_SCAN_INTERVAL_SECONDS)
+
+
+@app.get("/paper/automation/status")
+def paper_automation_status():
+    return {
+        **PAPER_AUTO_SCAN_STATE,
+        "mode": "paper",
+        "automatic_market_scanning": True,
+        "automatic_paper_entries": True,
+        "entry_policy": {
+            "minimum_score": PAPER_AUTO_ENTRY_MIN_SCORE,
+            "required_classification": "multi_timeframe_watch_long",
+            "required_consecutive_buy_scans": 3,
+            "maximum_entry_drift_percent": PAPER_AUTO_MAX_ENTRY_DRIFT_PERCENT,
+            "maximum_estimated_total_cost_percent": PAPER_AUTO_MAX_ESTIMATED_COST_PERCENT,
+            "minimum_top10_depth_toman": PAPER_AUTO_MIN_SIDE_DEPTH_TOMAN,
+            "maximum_new_entries_per_scan": 1,
+        },
+        "live_trading_enabled": False,
+        "note": "اسکن خودکار و ورود فقط در دفتر آزمایشی است؛ سرویس باید بیدار باشد. توقف سرویس رایگان Render اجرای زمان‌بندی را متوقف می‌کند.",
+    }
+
 
 @app.post("/paper/close/{trade_id}", dependencies=[Depends(require_paper_api_token)])
 def paper_close(trade_id: str, request: PaperCloseRequest):
