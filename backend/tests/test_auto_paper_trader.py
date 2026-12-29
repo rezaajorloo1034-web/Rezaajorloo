@@ -46,6 +46,8 @@ def _isolated_account(monkeypatch):
         "next_trade_id": 1,
     }
     monkeypatch.setattr(main, "PAPER_ACCOUNT", account)
+    monkeypatch.setattr(main, "DATABASE_URL", "postgresql://unit-test")
+    monkeypatch.setattr(main, "PAPER_STORAGE_MODE", "postgresql")
     monkeypatch.setattr(main, "_persist_paper_account", lambda: None)
     return account
 
@@ -109,7 +111,9 @@ def test_auto_paper_entry_rejects_stale_or_thin_recheck(monkeypatch):
     assert account["positions"] == {}
 
 
-def test_automatic_scan_status_exposes_paper_only_policy():
+def test_automatic_scan_status_exposes_paper_only_policy(monkeypatch):
+    monkeypatch.setattr(main, "DATABASE_URL", "postgresql://unit-test")
+    monkeypatch.setattr(main, "PAPER_STORAGE_MODE", "postgresql")
     response = main.paper_automation_status()
 
     assert response["automatic_market_scanning"] is True
