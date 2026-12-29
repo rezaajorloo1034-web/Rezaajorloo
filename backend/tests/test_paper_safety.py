@@ -153,3 +153,38 @@ def test_paper_mutations_fail_closed_without_configured_token(monkeypatch):
         "symbol": "BTCIRT", "entry": 1_000, "stop": 900, "target": 1_200
     })
     assert response_without_server_secret.status_code == 503
+
+def test_paper_close_reports_net_pnl_consistent_with_cash_and_costs(monkeypatch):
+    account = _isolated_paper_account(monkeypatch)
+    opened = _paper_post("/paper/open", json={
+        "symbol": "ADAIRT",
+        "entry": 1_000,
+        "stop": 500,
+        "target": 1_500,
+    })
+    assert opened.status_code == 200
+    trade_id = opened.json()["trade"]["trade_id"]
+    cash_before_close = account["cash_toman"]
+
+    closed = _paper_post(f"/paper/close/{trade_id}", json={"exit_price": 1_100})
+    assert closed.status_code == 200
+    trade = closed.json()["trade"]
+
+    expected_net_pnl = (
+        trade["proceeds_toman"]
+        - trade["position_value_toman"]
+        - trade["entry_fee_toman"]
+        - trade["exit_fee_toman"]
+        - trade["estimated_slippage_cost_toman"]
+    )
+    cash_change = account["cash_toman"] - cash_before_close
+    assert trade["realized_pnl_toman"] == round(expected_net_pnl, 2)
+    assert cash_change == round(
+        trade["proceeds_toman"]
+        - trade["exit_fee_toman"]
+        - trade["estimated_slippage_cost_toman"],
+        2,
+    )
+    assert "کارمزد ورود و خروج" in closed.json()["message"]
+    assert account["positions"] == {}
+
