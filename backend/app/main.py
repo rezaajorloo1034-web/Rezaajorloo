@@ -1151,6 +1151,30 @@ def paper_journal():
         "live_trading_enabled": False,
     }
 
+@app.get("/paper/dashboard")
+def paper_dashboard():
+    """Single read-only endpoint for the complete current paper-trading situation."""
+    account = paper_account()
+    journal = paper_journal()
+    closed_trades = journal.get("trades", [])
+    realized_pnl = sum(float(item.get("realized_pnl_toman", 0.0)) for item in closed_trades)
+    return {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "mode": "paper",
+        "automation": paper_automation_status(),
+        "monitor": paper_monitor_status(),
+        "account": account,
+        "closed_trade_count": len(closed_trades),
+        "realized_pnl_toman": round(realized_pnl, 2),
+        "recent_closed_trades": closed_trades[-10:],
+        "live_trading_enabled": False,
+        "notification_delivery": {
+            "push_notifications_enabled": False,
+            "message": "این داشبورد وضعیت زنده را یکجا ارائه می‌کند؛ ارسال اعلان به موبایل/ایمیل هنوز به اتصال کانال اطلاع‌رسانی نیاز دارد."
+        }
+    }
+
+
 @app.post("/paper/open", dependencies=[Depends(require_paper_api_token)])
 def paper_open(request: PaperOpenRequest):
     with PAPER_ACCOUNT_LOCK:
