@@ -1510,7 +1510,7 @@ def _paper_close_locked(trade_id: str, request: PaperCloseRequest):
         "closed": True,
         "trade": closed,
         "cash_toman": round(PAPER_ACCOUNT["cash_toman"], 2),
-        "message": "معامله در دفتر آزمایشی بسته شد؛ کارمزد و لغزش در این نسخه لحاظ نشده‌اند.",
+        "message": "معامله در دفتر آزمایشی بسته شد؛ سود/زیان خالص با کسر کارمزد ورود و خروج و هزینه تخمینی لغزش قیمت محاسبه شده است.",
         "live_trading_enabled": False,
     }
 
