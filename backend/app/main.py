@@ -842,29 +842,13 @@ def exchanges_status():
 # In-memory fallback remains available during initial setup, but it is not durable.
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 PAPER_STARTING_CAPITAL_TOMAN = 50_000_000.0
-LEGACY_PAPER_CASH_TOMAN = 50_461_427.84
-LEGACY_CLOSED_TRADE = {
-    "trade_id": "1",
-    "symbol": "BTCIRT",
-    "side": "long",
-    "entry": 14_000_000_000,
-    "stop": 13_800_000_000,
-    "target": 14_400_000_000,
-    "quantity": 0.001,
-    "position_value_toman": 14_000_000,
-    "planned_loss_toman": 200_000,
-    "status": "closed",
-    "exit_price": 14_461_427_841,
-    "proceeds_toman": 14_461_427.84,
-    "realized_pnl_toman": 461_427.84,
-    "exit_reason": "take_profit",
-}
+# New paper accounts start clean; historical demo P&L must never be counted as strategy performance.
 PAPER_ACCOUNT = {
     "starting_capital_toman": PAPER_STARTING_CAPITAL_TOMAN,
-    "cash_toman": LEGACY_PAPER_CASH_TOMAN,
+    "cash_toman": PAPER_STARTING_CAPITAL_TOMAN,
     "positions": {},
-    "journal": [LEGACY_CLOSED_TRADE.copy()],
-    "next_trade_id": 2,
+    "journal": [],
+    "next_trade_id": 1,
 }
 PAPER_STORAGE_MODE = "memory_fallback"
 
