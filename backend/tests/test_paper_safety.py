@@ -196,3 +196,30 @@ def test_new_paper_account_starts_with_clean_performance_history():
     assert main.PAPER_ACCOUNT["positions"] == {}
     assert main.PAPER_ACCOUNT["journal"] == []
     assert main.PAPER_ACCOUNT["next_trade_id"] == 1
+
+
+def test_cumulative_open_risk_never_exceeds_account_limit(monkeypatch):
+    account = _isolated_paper_account(monkeypatch)
+    monkeypatch.setattr(main.settings, "max_open_risk_toman", 250_000.0)
+    monkeypatch.setattr(main.settings, "max_risk_per_trade_toman", 200_000.0)
+
+    for symbol in ("BTCIRT", "ETHIRT", "XRPIRT", "ADAIRT"):
+        response = _paper_post("/paper/open", json={
+            "symbol": symbol,
+            "entry": 1_000,
+            "stop": 500,
+            "target": 1_500,
+        })
+        if response.status_code != 200:
+            break
+        total_open_risk = sum(
+            float(position["planned_loss_toman"])
+            for position in account["positions"].values()
+        )
+        assert total_open_risk <= 250_000.0
+
+    assert len(account["positions"]) >= 2
+    assert sum(
+        float(position["planned_loss_toman"])
+        for position in account["positions"].values()
+    ) <= 250_000.0
