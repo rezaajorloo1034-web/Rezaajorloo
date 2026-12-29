@@ -133,7 +133,8 @@ def test_paper_dashboard_combines_live_status_and_account(monkeypatch):
     assert result["automation"]["live_trading_enabled"] is False
     assert result["monitor"]["open_position_count"] == 1
     assert result["live_trading_enabled"] is False
-    assert result["notification_delivery"]["push_notifications_enabled"] is False
+    assert result["notification_delivery"]["provider"] == "telegram"
+    assert result["notification_delivery"]["configured"] is False
 
 
 def test_telegram_notification_status_never_exposes_secrets(monkeypatch):
