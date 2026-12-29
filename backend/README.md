@@ -61,3 +61,8 @@ Then check http://127.0.0.1:8000/health and http://127.0.0.1:8000/docs.
 The container defaults to `TRADING_MODE=paper`; the application refuses any other mode. No exchange credentials are required or supported by this foundation.
 
 This is a development foundation, not a production trading system. Do not connect real funds.
+
+
+### Telegram mobile notifications
+
+Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` as private Render environment variables to receive immediate Telegram alerts when an automatic paper trade opens or a monitored position closes. Check `GET /paper/notifications/status`; send a test using authenticated `POST /paper/notifications/test`. The bot must first be created with Telegram's BotFather and the recipient must start a chat with it. Never commit the bot token. Notifications are best-effort and do not affect trade execution.
