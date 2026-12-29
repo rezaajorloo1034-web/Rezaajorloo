@@ -976,6 +976,7 @@ PAPER_AUTO_SCAN_STATE = {
     "last_error": None,
     "scan_count": 0,
     "last_scan_summary": None,
+    "last_top_candidates": [],
     "last_auto_opened_trades": [],
 }
 PAPER_AUTO_SCAN_TASK = None
@@ -1286,7 +1287,8 @@ async def _auto_open_paper_candidate_async(item: dict[str, Any]) -> dict[str, An
     fresh_ask = fresh.get("best_ask")
     if fresh.get("status") != "observed" or not isinstance(fresh_ask, (int, float)):
         return None
-    if float(fresh.get("spread_percent") or float("inf")) > 0.5:
+    fresh_total_cost = float(fresh.get("spread_percent") or float("inf")) + (2 * PAPER_FEE_PERCENT_PER_SIDE) + PAPER_SLIPPAGE_BUFFER_PERCENT_ROUND_TRIP
+    if fresh_total_cost > PAPER_AUTO_MAX_ESTIMATED_COST_PERCENT:
         return None
     if float(fresh.get("min_side_notional_top10") or 0) < PAPER_AUTO_MIN_SIDE_DEPTH_TOMAN:
         return None
@@ -1334,6 +1336,20 @@ async def _automatic_scan_cycle() -> None:
             PAPER_AUTO_SCAN_STATE["last_completed_at"] = datetime.now(timezone.utc).isoformat()
             PAPER_AUTO_SCAN_STATE["last_error"] = None
             PAPER_AUTO_SCAN_STATE["last_auto_opened_trades"] = opened
+            PAPER_AUTO_SCAN_STATE["last_top_candidates"] = [
+                {
+                    "symbol": item.get("symbol"),
+                    "classification": item.get("classification"),
+                    "opportunity_score": item.get("opportunity_score"),
+                    "spread_percent": item.get("spread_percent"),
+                    "estimated_total_cost_percent": item.get("estimated_total_cost_percent"),
+                    "orderbook_pressure": item.get("orderbook_pressure"),
+                    "consecutive_buy_scans": (item.get("pressure_persistence") or {}).get("consecutive_buy_scans", 0),
+                    "timeframe_alignment_status": item.get("timeframe_alignment_status"),
+                    "entry_price_alignment_status": item.get("entry_price_alignment_status"),
+                }
+                for item in report.get("results", [])[:10]
+            ]
             PAPER_AUTO_SCAN_STATE["last_scan_summary"] = {
                 "available_market_count": report.get("available_market_count"),
                 "observed_market_count": report.get("observed_market_count"),
@@ -1358,6 +1374,7 @@ async def _paper_auto_scan_loop():
 def paper_automation_status():
     return {
         **PAPER_AUTO_SCAN_STATE,
+        "worker_running": PAPER_AUTO_SCAN_TASK is not None and not PAPER_AUTO_SCAN_TASK.done(),
         "mode": "paper",
         "automatic_market_scanning": True,
         "automatic_paper_entries": True,
