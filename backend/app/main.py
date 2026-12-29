@@ -879,6 +879,29 @@ def _paper_open_risk_toman() -> float:
     return sum(float(p.get("planned_loss_toman", 0.0)) for p in PAPER_ACCOUNT["positions"].values())
 
 
+def _paper_ledger_reconciliation() -> dict[str, Any]:
+    """Reconcile the cash ledger against realized P&L and entry fees on open positions."""
+    invested = sum(float(p.get("position_value_toman", 0.0)) for p in PAPER_ACCOUNT["positions"].values())
+    realized_pnl = sum(float(t.get("realized_pnl_toman", 0.0)) for t in PAPER_ACCOUNT["journal"])
+    open_entry_fees = sum(float(p.get("entry_fee_toman", 0.0)) for p in PAPER_ACCOUNT["positions"].values())
+    actual_equity = float(PAPER_ACCOUNT["cash_toman"]) + invested
+    expected_equity = (
+        float(PAPER_ACCOUNT["starting_capital_toman"])
+        + realized_pnl
+        - open_entry_fees
+    )
+    difference = actual_equity - expected_equity
+    return {
+        "is_consistent": math.isfinite(difference) and abs(difference) <= 0.02,
+        "actual_equity_toman": round(actual_equity, 2),
+        "expected_equity_toman": round(expected_equity, 2),
+        "difference_toman": round(difference, 2),
+        "realized_pnl_toman": round(realized_pnl, 2),
+        "open_entry_fees_toman": round(open_entry_fees, 2),
+        "tolerance_toman": 0.02,
+    }
+
+
 def _db_connect():
     if not DATABASE_URL:
         return None
@@ -1172,6 +1195,7 @@ def paper_account():
         "live_trading_enabled": False,
         "persistence": _storage_description(),
         "durable_storage_ready": _paper_storage_is_durable(),
+        "ledger_reconciliation": _paper_ledger_reconciliation(),
     }
 
 @app.get("/paper/journal")
