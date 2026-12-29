@@ -117,3 +117,20 @@ def test_automatic_scan_status_exposes_paper_only_policy():
     assert response["mode"] == "paper"
     assert response["live_trading_enabled"] is False
     assert response["entry_policy"]["required_consecutive_buy_scans"] == 3
+
+
+def test_paper_dashboard_combines_live_status_and_account(monkeypatch):
+    account = _isolated_account(monkeypatch)
+    account["positions"]["1"] = {
+        "trade_id": "1", "symbol": "TESTIRT", "status": "open",
+        "position_value_toman": 1_000_000.0, "planned_loss_toman": 10_000.0,
+    }
+    result = main.paper_dashboard()
+
+    assert result["mode"] == "paper"
+    assert result["account"]["open_position_count"] == 1
+    assert result["account"]["positions"][0]["symbol"] == "TESTIRT"
+    assert result["automation"]["live_trading_enabled"] is False
+    assert result["monitor"]["open_position_count"] == 1
+    assert result["live_trading_enabled"] is False
+    assert result["notification_delivery"]["push_notifications_enabled"] is False
