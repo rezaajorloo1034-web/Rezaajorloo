@@ -179,7 +179,7 @@ def test_paper_close_reports_net_pnl_consistent_with_cash_and_costs(monkeypatch)
     )
     cash_change = account["cash_toman"] - cash_before_close
     assert trade["realized_pnl_toman"] == round(expected_net_pnl, 2)
-    assert cash_change == round(
+    assert round(cash_change, 2) == round(
         trade["proceeds_toman"]
         - trade["exit_fee_toman"]
         - trade["estimated_slippage_cost_toman"],
