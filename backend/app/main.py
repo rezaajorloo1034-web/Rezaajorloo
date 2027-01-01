@@ -1045,12 +1045,17 @@ async def scan_binance_opportunities(
         if float(item.get("spread_percent") or 999) <= 0.75
     ]
     candidates.sort(key=lambda item: (
-        item.get("orderbook_pressure") != "buy_side",
         item.get("estimated_total_cost_percent", 999),
+        -abs(float(item.get("notional_imbalance") or 0)),
         -float(item.get("min_side_notional_top10") or 0),
     ))
     shortlist = candidates[:min(limit, 20)]
+    paxg_candidate = next((item for item in candidates if item.get("symbol") == "PAXGUSDT"), None)
+    if paxg_candidate is not None and all(item.get("symbol") != "PAXGUSDT" for item in shortlist):
+        shortlist.append(paxg_candidate)
     technical_targets = shortlist[:min(10, len(shortlist))]
+    if paxg_candidate is not None and all(item.get("symbol") != "PAXGUSDT" for item in technical_targets):
+        technical_targets.append(paxg_candidate)
 
     async def inspect_technical(item: dict[str, Any]):
         symbol = str(item["symbol"])
