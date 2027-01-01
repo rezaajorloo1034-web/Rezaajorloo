@@ -1959,18 +1959,18 @@ async def _automatic_scan_cycle() -> None:
         try:
             binance_report = await scan_binance_opportunities(limit=20)
             PAPER_AUTO_SCAN_STATE["last_binance_scan_summary"] = {
-                key: binance_report.get("exchange"),
-                market_type: binance_report.get("market_type"),
-                available_market_count: binance_report.get("available_market_count"),
-                observed_market_count: binance_report.get("observed_market_count"),
-                orderbook_candidate_count: binance_report.get("orderbook_candidate_count"),
-                technical_analysis_count: binance_report.get("technical_analysis_count"),
-                confirmed_multi_timeframe_watch_count: binance_report.get("confirmed_multi_timeframe_watch_count"),
-                request_error_count: binance_report.get("request_error_count"),
-                results: binance_report.get("results", [])[:10],
-                scanned_at: datetime.now(timezone.utc).isoformat(),
-                paper_auto_entry_enabled: False,
-                live_trading_enabled: False,
+                "exchange": binance_report.get("exchange"),
+                "market_type": binance_report.get("market_type"),
+                "available_market_count": binance_report.get("available_market_count"),
+                "observed_market_count": binance_report.get("observed_market_count"),
+                "orderbook_candidate_count": binance_report.get("orderbook_candidate_count"),
+                "technical_analysis_count": binance_report.get("technical_analysis_count"),
+                "confirmed_multi_timeframe_watch_count": binance_report.get("confirmed_multi_timeframe_watch_count"),
+                "request_error_count": binance_report.get("request_error_count"),
+                "results": binance_report.get("results", [])[:10],
+                "scanned_at": datetime.now(timezone.utc).isoformat(),
+                "paper_auto_entry_enabled": False,
+                "live_trading_enabled": False,
             }
             logger.warning(
                 "paper_binance_scan_completed observed=%s candidates=%s technical=%s errors=%s",
