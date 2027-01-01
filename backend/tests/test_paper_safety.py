@@ -299,3 +299,43 @@ def test_paper_ledger_reconciliation_flags_unexplained_cash_difference(monkeypat
 
     assert result["is_consistent"] is False
     assert result["difference_toman"] == -1_000
+
+
+def test_paper_open_rolls_back_memory_when_database_persist_fails(monkeypatch):
+    account = _isolated_paper_account(monkeypatch)
+    monkeypatch.setattr(
+        main, "_persist_paper_account",
+        lambda: (_ for _ in ()).throw(RuntimeError("simulated database outage")),
+    )
+
+    response = _paper_post("/paper/open", json={
+        "symbol": "BTCIRT", "entry": 1_000, "stop": 900, "target": 1_200
+    })
+
+    assert response.status_code == 503
+    assert account["cash_toman"] == 50_000_000.0
+    assert account["positions"] == {}
+    assert account["journal"] == []
+    assert account["next_trade_id"] == 1
+
+
+def test_paper_close_restores_open_position_when_database_persist_fails(monkeypatch):
+    account = _isolated_paper_account(monkeypatch)
+    opened = _paper_post("/paper/open", json={
+        "symbol": "ETHIRT", "entry": 1_000, "stop": 900, "target": 1_200
+    })
+    assert opened.status_code == 200
+    trade_id = opened.json()["trade"]["trade_id"]
+    cash_before_close = account["cash_toman"]
+    original_trade = dict(account["positions"][trade_id])
+
+    monkeypatch.setattr(
+        main, "_persist_paper_account",
+        lambda: (_ for _ in ()).throw(RuntimeError("simulated database outage")),
+    )
+    response = _paper_post(f"/paper/close/{trade_id}", json={"exit_price": 1_050})
+
+    assert response.status_code == 503
+    assert account["cash_toman"] == cash_before_close
+    assert account["positions"][trade_id] == original_trade
+    assert account["journal"] == []
