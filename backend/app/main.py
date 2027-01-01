@@ -2136,7 +2136,7 @@ async def _fresh_global_futures_entry(item: dict[str, Any], provider: str, side:
     if spread + 0.20 > GLOBAL_PAPER_MAX_COST_PERCENT:
         return {"rejected_reason": "fresh_total_cost_above_limit"}
     entry = ask if side == "LONG" else bid
-    old_reference = float(item.get("best_ask") if side == "LONG" else item.get("best_bid") or 0)
+    old_reference = float((item.get("best_ask") if side == "LONG" else item.get("best_bid")) or 0)
     atr = float((item.get("technical_analysis", {}).get("15m") or {}).get("atr14") or 0)
     if old_reference > 0 and atr > 0 and abs(entry - old_reference) > 0.5 * atr:
         return {"rejected_reason": "fresh_price_diverged_from_signal"}
