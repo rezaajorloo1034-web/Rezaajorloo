@@ -3450,10 +3450,17 @@ async def _paper_forex_scan_loop():
             await asyncio.sleep(300)
 
 
+def _scan_interval_sleep_seconds(cycle_started_at: float, interval_seconds: float) -> float:
+    """Keep scan starts on a fixed cadence instead of sleeping after each cycle."""
+    return max(0.0, float(interval_seconds) - (time.monotonic() - cycle_started_at))
+
+
 async def _paper_auto_scan_loop():
-    """Keep the scanner alive after transient cycle failures; cancellation still shuts it down."""
+    """Keep scan starts on cadence and recover from transient cycle failures."""
     logger.warning("paper_scan_worker_loop_started interval_seconds=%s", PAPER_AUTO_SCAN_INTERVAL_SECONDS)
     while True:
+        cycle_started_at = time.monotonic()
+        retry_delay = None
         try:
             await _automatic_scan_cycle()
         except asyncio.CancelledError:
@@ -3466,7 +3473,13 @@ async def _paper_auto_scan_loop():
             await _send_telegram_alert(
                 f"⚠️ خطای حلقه اسکن همراه‌تریدر؛ تلاش بعدی ادامه می‌یابد:\\n{error_text}"
             )
-        await asyncio.sleep(PAPER_AUTO_SCAN_INTERVAL_SECONDS)
+            retry_delay = min(float(PAPER_AUTO_SCAN_INTERVAL_SECONDS), 30.0)
+        sleep_seconds = (
+            retry_delay
+            if retry_delay is not None
+            else _scan_interval_sleep_seconds(cycle_started_at, PAPER_AUTO_SCAN_INTERVAL_SECONDS)
+        )
+        await asyncio.sleep(sleep_seconds)
 
 
 @app.get("/paper/automation/status")
