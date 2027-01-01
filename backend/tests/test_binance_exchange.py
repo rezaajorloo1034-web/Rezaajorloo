@@ -28,6 +28,15 @@ def test_parse_orderbook_normalizes_public_depth():
     assert book["asks"][0]["price"] == 101.0
 
 
+def test_orderbook_sorts_full_depth_before_selecting_best_levels():
+    bids = [[str(price), "1"] for price in range(100, 125)]
+    asks = [[str(price), "1"] for price in range(130, 105, -1)]
+    book = parse_orderbook("BTCUSDT", {"bids": bids, "asks": asks})
+    assert book["bids"][0]["price"] == 124.0
+    assert book["asks"][0]["price"] == 106.0
+    assert len(book["bids"]) == len(book["asks"]) == 20
+
+
 def test_parse_closed_klines_excludes_open_candle_and_converts_milliseconds():
     rows = [
         [300000, "10", "12", "9", "11", "100", 599999],
