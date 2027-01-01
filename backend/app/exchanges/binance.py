@@ -51,7 +51,12 @@ def eligible_usdt_spot_symbols(exchange_info: dict[str, Any], tickers: list[dict
         if volume > 0 and last_price > 0:
             ranked.append((volume, symbol))
     ranked.sort(reverse=True)
-    return [symbol for _, symbol in ranked[:max(1, min(int(limit), 40))]]
+    selected = [symbol for _, symbol in ranked[:max(1, min(int(limit), 40))]]
+    # Include the gold-backed PAXG/USDT market as a clearly labelled proxy
+    # even when its 24h turnover is outside the general top-N universe.
+    if any(symbol == "PAXGUSDT" for _, symbol in ranked) and "PAXGUSDT" not in selected:
+        selected.append("PAXGUSDT")
+    return selected
 
 
 def parse_orderbook(symbol: str, payload: dict[str, Any]) -> dict[str, Any]:
