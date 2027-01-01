@@ -489,6 +489,7 @@ def test_fresh_nobitex_usdt_entry_rejects_price_drift(monkeypatch):
         "best_bid": 101.9,
         "best_ask": 102.0,
         "spread_percent": 0.1,
+        "min_side_notional_top10": 5_000.0,
     })
     item = {
         "symbol": "BTCUSDT",
