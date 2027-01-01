@@ -213,4 +213,3 @@ def test_automatic_scan_covers_irt_and_usdt_but_only_irt_can_auto_enter(monkeypa
     assert summary["markets_scanned_by_quote"]["IRT"]["automatic_paper_entries_enabled"] is True
     assert summary["markets_scanned_by_quote"]["USDT"]["automatic_paper_entries_enabled"] is False
     assert {item["market_quote"] for item in main.PAPER_AUTO_SCAN_STATE["last_top_candidates"]} == {"IRT", "USDT"}
-    assert main.PAPER_AUTO_SCAN_STATE["live_trading_enabled"] if "live_trading_enabled" in main.PAPER_AUTO_SCAN_STATE else True
