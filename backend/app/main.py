@@ -1283,7 +1283,9 @@ def _technical_data_quality_diagnostics(results: list[dict[str, Any]]) -> dict[s
     flag_counts: dict[str, int] = {}
     alignment_counts: dict[str, int] = {}
     price_alignment_counts: dict[str, int] = {}
-    for item in results:
+    for item in results or []:
+        if not isinstance(item, dict):
+            continue
         technical = item.get("technical_analysis") or {}
         for timeframe in ("5m", "15m"):
             frame = technical.get(timeframe) or {}
