@@ -6,6 +6,7 @@ volume absent rather than inventing a volume series.
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 import time
 from datetime import datetime, timezone
@@ -32,9 +33,28 @@ def is_configured() -> bool:
     return bool(configured_api_key())
 
 
-def _parse_utc_timestamp(value: str) -> int:
-    parsed = datetime.strptime(value, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
-    return int(parsed.timestamp())
+def _parse_utc_timestamp(value: Any) -> int:
+    """Parse Twelve Data's Unix timestamp or UTC datetime representation."""
+    if isinstance(value, (int, float)) or (
+        isinstance(value, str) and value.strip().replace(".", "", 1).isdigit()
+    ):
+        numeric = float(value)
+        if not math.isfinite(numeric) or numeric <= 0:
+            raise ValueError("Timestamp must be finite and positive.")
+        if numeric >= 1_000_000_000_000:
+            numeric /= 1000.0
+        return int(numeric)
+
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("Timestamp is empty.")
+    normalized = value.strip().replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError:
+        parsed = datetime.strptime(value.strip(), "%Y-%m-%d %H:%M:%S")
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return int(parsed.astimezone(timezone.utc).timestamp())
 
 
 async def _get(path: str, params: dict[str, Any]) -> dict[str, Any]:
@@ -56,6 +76,11 @@ async def _get(path: str, params: dict[str, Any]) -> dict[str, Any]:
                 )
                 response.raise_for_status()
                 payload = response.json()
+    except httpx.HTTPStatusError as exc:
+        # Keep provider diagnostics useful (e.g. 403/429) without logging headers or credentials.
+        raise TwelveDataError(
+            f"Twelve Data request failed: HTTP {exc.response.status_code}"
+        ) from exc
     except (httpx.HTTPError, ValueError) as exc:
         raise TwelveDataError(f"Twelve Data request failed: {type(exc).__name__}") from exc
     if not isinstance(payload, dict):
@@ -88,7 +113,7 @@ async def get_fx_candles(symbol: str, interval: str, outputsize: int = 100) -> l
             continue
         try:
             candles.append({
-                "time": _parse_utc_timestamp(str(row["datetime"])),
+                "time": _parse_utc_timestamp(row["datetime"]),
                 "open": float(row["open"]),
                 "high": float(row["high"]),
                 "low": float(row["low"]),
@@ -123,9 +148,11 @@ async def get_fx_quote(symbol: str) -> dict[str, Any]:
     except (KeyError, TypeError, ValueError, OverflowError) as exc:
         raise TwelveDataError("Twelve Data quote does not contain a valid price.") from exc
     spread_percent = ((ask - bid) / ((ask + bid) / 2) * 100) if bid > 0 and ask > bid else None
-    quote_timestamp = payload.get("datetime")
+    # Twelve Data documents a Unix "timestamp" on quote responses; retain
+    # datetime as a compatibility fallback for older response shapes.
+    quote_timestamp = payload.get("timestamp") or payload.get("datetime") or payload.get("last_update_at")
     try:
-        quote_timestamp_unix = _parse_utc_timestamp(str(quote_timestamp))
+        quote_timestamp_unix = _parse_utc_timestamp(quote_timestamp)
     except (TypeError, ValueError, OverflowError):
         quote_timestamp_unix = None
     return {
