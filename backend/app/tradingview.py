@@ -40,6 +40,14 @@ class TradingViewAlert(BaseModel):
     def normalize_side(cls, value):
         return str(value).upper()
 
+    @field_validator("symbol")
+    @classmethod
+    def normalize_symbol(cls, value):
+        normalized = value.strip().upper()
+        if not normalized:
+            raise ValueError("symbol must not be blank")
+        return normalized
+
 
 def initialize_storage() -> bool:
     """Create the durable alert inbox table; no trading state is modified."""
