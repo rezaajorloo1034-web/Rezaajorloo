@@ -454,14 +454,20 @@ async def scan_nobitex_opportunities(
         -float(item.get("min_side_notional_top10") or 0),
     ))
     shortlist = candidates[:limit]
-    # USDT/IRT is a first-class opportunity: keep it in the technical scan even
-    # when its order-book rank falls just outside the general shortlist.
+    # USDT/IRT is a first-class opportunity: reserve a slot for it in both
+    # capped lists without exceeding the caller's requested limits.
     usdt_candidate = next((item for item in candidates if item.get("symbol") == "USDTIRT"), None)
     if usdt_candidate is not None and usdt_candidate not in shortlist:
-        shortlist.append(usdt_candidate)
+        if len(shortlist) >= limit and shortlist:
+            shortlist[-1] = usdt_candidate
+        else:
+            shortlist.append(usdt_candidate)
     technical_targets = shortlist[:candle_limit]
     if usdt_candidate is not None and usdt_candidate not in technical_targets:
-        technical_targets.append(usdt_candidate)
+        if len(technical_targets) >= candle_limit and technical_targets:
+            technical_targets[-1] = usdt_candidate
+        else:
+            technical_targets.append(usdt_candidate)
     semaphore = asyncio.Semaphore(5)  # At most five public candle-history requests at once.
     timeframe_seconds = {"5": 300, "15": 900, "60": 3600}
 
