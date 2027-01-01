@@ -1,0 +1,280 @@
+import asyncio
+from datetime import timedelta
+
+from fastapi import HTTPException
+
+import app.main as main
+
+
+def _candidate(score=85.0):
+    return {
+        "symbol": "TESTIRT",
+        "best_ask": 1001.0,
+        "classification": "multi_timeframe_watch_long",
+        "opportunity_score": score,
+        "estimated_total_cost_percent": 0.8,
+        "orderbook_pressure": "buy_side",
+        "pressure_persistence": {
+            "persistent_buy_pressure": True,
+            "consecutive_buy_scans": 3,
+        },
+        "timeframe_alignment_status": "within_15m_skew_limit",
+        "entry_price_alignment_status": "aligned",
+        "technical_analysis": {
+            "5m": {
+                "status": "analyzed",
+                "setup": "watch_long",
+                "suggested_stop_reference": 950.0,
+                "suggested_target_reference": 1100.0,
+            },
+            "15m": {
+                "status": "analyzed",
+                "setup": "watch_long",
+                "volume_ratio_vs_20": 1.1,
+                "suggested_stop_reference": 940.0,
+                "suggested_target_reference": 1200.0,
+            },
+        },
+    }
+
+
+def _isolated_account(monkeypatch):
+    account = {
+        "starting_capital_toman": 50_000_000.0,
+        "cash_toman": 50_000_000.0,
+        "positions": {},
+        "journal": [],
+        "next_trade_id": 1,
+    }
+    monkeypatch.setattr(main, "PAPER_ACCOUNT", account)
+    monkeypatch.setattr(main, "DATABASE_URL", "postgresql://unit-test")
+    monkeypatch.setattr(main, "PAPER_STORAGE_MODE", "postgresql")
+    monkeypatch.setattr(main, "_persist_paper_account", lambda: None)
+    return account
+
+
+def test_auto_paper_entry_requires_strict_confirmation(monkeypatch):
+    account = _isolated_account(monkeypatch)
+
+    async def should_not_fetch(_symbol):
+        raise AssertionError("unqualified candidates must not reach the exchange recheck")
+
+    monkeypatch.setattr(main, "get_nobitex_orderbook", should_not_fetch)
+    candidate = _candidate(score=79.99)
+
+    result = asyncio.run(main._auto_open_paper_candidate_async(candidate))
+
+    assert result["rejected_reason"] == "opportunity_score_below_minimum"
+    assert account["positions"] == {}
+
+
+def test_auto_paper_entry_rechecks_market_and_applies_risk_limits(monkeypatch):
+    account = _isolated_account(monkeypatch)
+
+    async def fresh_book(_symbol):
+        return {
+            "exchange": "nobitex",
+            "symbol": "TESTIRT",
+            "bids": [{"price": 999.0, "amount": 30_000.0}],
+            "asks": [{"price": 1001.0, "amount": 30_000.0}],
+        }
+
+    monkeypatch.setattr(main, "get_nobitex_orderbook", fresh_book)
+    result = asyncio.run(main._auto_open_paper_candidate_async(_candidate()))
+
+    assert result is not None
+    assert result["live_trading_enabled"] is False
+    trade = result["trade"]
+    assert trade["symbol"] == "TESTIRT"
+    assert trade["entry"] == 1001.0
+    assert trade["stop"] == 950.0
+    assert trade["target"] == 1100.0
+    assert trade["planned_loss_toman"] <= 180_000.0
+    assert trade["position_value_toman"] <= 12_500_000.0
+    assert len(account["positions"]) == 1
+
+
+def test_auto_paper_entry_blocks_recent_stop_loss_reentry(monkeypatch):
+    account = _isolated_account(monkeypatch)
+    account["journal"].append({
+        "symbol": "TESTIRT",
+        "status": "closed",
+        "exit_reason": "stop_loss",
+        "closed_at": main.datetime.now(main.timezone.utc).isoformat(),
+    })
+
+    async def should_not_fetch(_symbol):
+        raise AssertionError("cooldown candidates must not reach the exchange recheck")
+
+    monkeypatch.setattr(main, "get_nobitex_orderbook", should_not_fetch)
+    result = asyncio.run(main._auto_open_paper_candidate_async(_candidate()))
+
+    assert result["rejected_reason"] == "symbol_stop_loss_cooldown"
+    assert account["positions"] == {}
+    assert main._paper_symbol_cooldown_remaining_seconds("TESTIRT") > 0
+
+
+def test_paper_symbol_cooldown_expires_and_does_not_apply_after_take_profit(monkeypatch):
+    account = _isolated_account(monkeypatch)
+    closed_at = main.datetime.now(main.timezone.utc) - timedelta(seconds=main.PAPER_AUTO_STOP_LOSS_COOLDOWN_SECONDS + 5)
+    account["journal"].append({
+        "symbol": "TESTIRT", "exit_reason": "stop_loss", "closed_at": closed_at.isoformat(),
+    })
+    assert main._paper_symbol_cooldown_remaining_seconds("TESTIRT") == 0
+    account["journal"][-1]["exit_reason"] = "take_profit"
+    assert main._paper_symbol_cooldown_remaining_seconds("TESTIRT") == 0
+
+
+def test_auto_paper_entry_rejects_stale_or_thin_recheck(monkeypatch):
+    account = _isolated_account(monkeypatch)
+
+    async def thin_book(_symbol):
+        return {
+            "exchange": "nobitex",
+            "symbol": "TESTIRT",
+            "bids": [{"price": 999.0, "amount": 100.0}],
+            "asks": [{"price": 1001.0, "amount": 100.0}],
+        }
+
+    monkeypatch.setattr(main, "get_nobitex_orderbook", thin_book)
+    result = asyncio.run(main._auto_open_paper_candidate_async(_candidate()))
+
+    assert result["rejected_reason"] == "fresh_orderbook_depth_below_minimum"
+    assert account["positions"] == {}
+
+
+def test_automatic_scan_status_exposes_paper_only_policy(monkeypatch):
+    monkeypatch.setattr(main, "DATABASE_URL", "postgresql://unit-test")
+    monkeypatch.setattr(main, "PAPER_STORAGE_MODE", "postgresql")
+    response = main.paper_automation_status()
+
+    assert response["automatic_market_scanning"] is True
+    assert response["automatic_paper_entries"] is True
+    assert response["mode"] == "paper"
+    assert response["live_trading_enabled"] is False
+    assert response["entry_policy"]["required_consecutive_buy_scans"] == 3
+
+
+def test_paper_dashboard_combines_live_status_and_account(monkeypatch):
+    account = _isolated_account(monkeypatch)
+    account["positions"]["1"] = {
+        "trade_id": "1", "symbol": "TESTIRT", "status": "open",
+        "position_value_toman": 1_000_000.0, "planned_loss_toman": 10_000.0,
+    }
+
+    async def usd_context():
+        return {"status": "ok", "trend": "sideways"}
+
+    monkeypatch.setattr(main, "get_usd_market_context", usd_context)
+    result = asyncio.run(main.paper_dashboard())
+
+    assert result["mode"] == "paper"
+    assert result["account"]["open_position_count"] == 1
+    assert result["account"]["positions"][0]["symbol"] == "TESTIRT"
+    assert result["automation"]["live_trading_enabled"] is False
+    assert result["monitor"]["open_position_count"] == 1
+    assert result["live_trading_enabled"] is False
+    assert result["notification_delivery"]["provider"] == "telegram"
+    assert result["notification_delivery"]["configured"] is False
+
+
+def test_telegram_notification_status_never_exposes_secrets(monkeypatch):
+    monkeypatch.setattr(main, "TELEGRAM_BOT_TOKEN", "secret-token")
+    monkeypatch.setattr(main, "TELEGRAM_CHAT_ID", "123456")
+    result = main.paper_notifications_status()
+    assert result["configured"] is True
+    assert result["provider"] == "telegram"
+    assert "secret-token" not in str(result)
+    assert "123456" not in str(result)
+
+
+def test_telegram_alert_is_safely_disabled_without_configuration(monkeypatch):
+    monkeypatch.setattr(main, "TELEGRAM_BOT_TOKEN", "")
+    monkeypatch.setattr(main, "TELEGRAM_CHAT_ID", "")
+    assert asyncio.run(main._send_telegram_alert("test")) is False
+
+
+def test_automatic_scan_covers_irt_and_usdt_but_only_irt_can_auto_enter(monkeypatch):
+    calls = []
+
+    def report(quote):
+        return {
+            "results": [{
+                "symbol": "SAMPLE" + quote,
+                "opportunity_score": 75.0,
+                "classification": "watch_only",
+                "pressure_persistence": {},
+            }],
+            "available_market_count": 100,
+            "observed_market_count": 80,
+            "orderbook_candidate_count": 10,
+            "technical_analysis_count": 5,
+            "confirmed_multi_timeframe_watch_count": 1,
+            "technical_classification_counts": {"watch_only": 1},
+            "usdt_market_context": {"trend_24h": "rising"},
+        }
+
+    async def fake_scan(**kwargs):
+        calls.append(kwargs["quote"])
+        return report(kwargs["quote"])
+
+    async def no_entry(_item):
+        return {"rejected_reason": "test_no_entry"}
+
+    async def usd_context():
+        return {"trend": "sideways"}
+
+    async def no_alert(_message):
+        return False
+
+    monkeypatch.setattr(main, "scan_nobitex_opportunities", fake_scan)
+    monkeypatch.setattr(main, "_auto_open_paper_candidate_async", no_entry)
+    monkeypatch.setattr(main, "get_usd_market_context", usd_context)
+    monkeypatch.setattr(main, "_send_telegram_alert", no_alert)
+    monkeypatch.setattr(main, "PAPER_AUTO_SCAN_STATE", {
+        "scan_count": 0,
+        "last_error": None,
+        "last_top_candidates": [],
+    })
+
+    asyncio.run(main._automatic_scan_cycle())
+
+    assert calls == ["IRT", "USDT"]
+    summary = main.PAPER_AUTO_SCAN_STATE["last_scan_summary"]
+    assert set(summary["markets_scanned_by_quote"]) == {"IRT", "USDT"}
+    assert summary["markets_scanned_by_quote"]["IRT"]["automatic_paper_entries_enabled"] is True
+    assert summary["markets_scanned_by_quote"]["USDT"]["automatic_paper_entries_enabled"] is False
+    assert {item["market_quote"] for item in main.PAPER_AUTO_SCAN_STATE["last_top_candidates"]} == {"IRT", "USDT"}
+
+
+def test_scan_worker_survives_transient_cycle_failure(monkeypatch):
+    attempts = []
+    recovered = asyncio.Event()
+
+    async def flaky_cycle():
+        attempts.append(len(attempts) + 1)
+        if len(attempts) == 1:
+            raise RuntimeError("temporary exchange failure")
+        main.PAPER_AUTO_SCAN_STATE["last_error"] = None
+        recovered.set()
+
+    async def no_alert(_message):
+        return False
+
+    monkeypatch.setattr(main, "_automatic_scan_cycle", flaky_cycle)
+    monkeypatch.setattr(main, "_send_telegram_alert", no_alert)
+    monkeypatch.setattr(main, "PAPER_AUTO_SCAN_INTERVAL_SECONDS", 0)
+
+    async def run_worker():
+        task = asyncio.create_task(main._paper_auto_scan_loop())
+        try:
+            await asyncio.wait_for(recovered.wait(), timeout=1)
+        finally:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+    asyncio.run(run_worker())
+    assert attempts[:2] == [1, 2]
