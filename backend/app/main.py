@@ -1111,7 +1111,9 @@ async def scan_binance_opportunities(
                     continue
                 try:
                     analyses[label] = analyze_candles(
-                        history, expected_interval_seconds=interval
+                        history,
+                        expected_interval_seconds=interval,
+                        calculate_position_size=False,
                     )
                     analyses[label]["latest_closed_candle_time"] = latest_close_time
                     analyses[label]["snapshot_age_seconds"] = snapshot_age
