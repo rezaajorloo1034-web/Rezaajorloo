@@ -3247,6 +3247,8 @@ async def _automatic_scan_cycle() -> None:
             "opened_count": len(global_entries),
             "rejected_by_reason": global_rejections,
             "paper_account_currency": "USD",
+            "daily_gross_loss_usd": _global_paper_daily_realized_loss_usd(),
+            "max_daily_gross_loss_usd": round(float(GLOBAL_PAPER_ACCOUNT["starting_capital_usd"]) * GLOBAL_PAPER_MAX_DAILY_LOSS_FRACTION, 2),
             "paper_ledger_persistent": _paper_storage_is_durable(),
             "leverage": 1,
             "live_trading_enabled": False,
