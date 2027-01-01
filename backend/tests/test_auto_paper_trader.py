@@ -213,3 +213,36 @@ def test_automatic_scan_covers_irt_and_usdt_but_only_irt_can_auto_enter(monkeypa
     assert summary["markets_scanned_by_quote"]["IRT"]["automatic_paper_entries_enabled"] is True
     assert summary["markets_scanned_by_quote"]["USDT"]["automatic_paper_entries_enabled"] is False
     assert {item["market_quote"] for item in main.PAPER_AUTO_SCAN_STATE["last_top_candidates"]} == {"IRT", "USDT"}
+
+
+def test_scan_worker_survives_transient_cycle_failure(monkeypatch):
+    attempts = []
+    recovered = asyncio.Event()
+
+    async def flaky_cycle():
+        attempts.append(len(attempts) + 1)
+        if len(attempts) == 1:
+            raise RuntimeError("temporary exchange failure")
+        main.PAPER_AUTO_SCAN_STATE["last_error"] = None
+        recovered.set()
+
+    async def no_alert(_message):
+        return False
+
+    monkeypatch.setattr(main, "_automatic_scan_cycle", flaky_cycle)
+    monkeypatch.setattr(main, "_send_telegram_alert", no_alert)
+    monkeypatch.setattr(main, "PAPER_AUTO_SCAN_INTERVAL_SECONDS", 0)
+
+    async def run_worker():
+        task = asyncio.create_task(main._paper_auto_scan_loop())
+        try:
+            await asyncio.wait_for(recovered.wait(), timeout=1)
+        finally:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+    asyncio.run(run_worker())
+    assert attempts[:2] == [1, 2]
