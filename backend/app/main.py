@@ -1262,6 +1262,39 @@ PAPER_AUTO_ENTRY_MIN_SCORE = 80.0
 PAPER_AUTO_MAX_ENTRY_DRIFT_PERCENT = 0.30
 PAPER_AUTO_MAX_ESTIMATED_COST_PERCENT = 1.0
 PAPER_AUTO_MIN_SIDE_DEPTH_TOMAN = 20_000_000.0
+PAPER_AUTO_STOP_LOSS_COOLDOWN_SECONDS = 1800
+
+
+def _paper_symbol_cooldown_remaining_seconds(symbol: str, now: datetime | None = None) -> int:
+    """Prevent a stopped-out symbol from being re-entered immediately; journal survives restarts."""
+    normalized = str(symbol or "").strip().upper()
+    if not normalized:
+        return 0
+    latest_trade = None
+    latest_closed_at = None
+    for trade in PAPER_ACCOUNT.get("journal", []):
+        if str(trade.get("symbol", "")).strip().upper() != normalized:
+            continue
+        raw_closed_at = trade.get("closed_at")
+        if not raw_closed_at:
+            continue
+        try:
+            closed_at = datetime.fromisoformat(str(raw_closed_at).replace("Z", "+00:00"))
+            if closed_at.tzinfo is None:
+                closed_at = closed_at.replace(tzinfo=timezone.utc)
+            closed_at = closed_at.astimezone(timezone.utc)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if latest_closed_at is None or closed_at > latest_closed_at:
+            latest_trade = trade
+            latest_closed_at = closed_at
+    if latest_trade is None or latest_trade.get("exit_reason") != "stop_loss":
+        return 0
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    elapsed = max(0.0, (current.astimezone(timezone.utc) - latest_closed_at).total_seconds())
+    return max(0, int(math.ceil(PAPER_AUTO_STOP_LOSS_COOLDOWN_SECONDS - elapsed)))
 
 
 def _close_paper_position(trade_id: str, exit_price: float, exit_reason: str):
@@ -1619,6 +1652,8 @@ async def _auto_open_paper_candidate_async(item: dict[str, Any]) -> dict[str, An
     """Async wrapper keeps exchange I/O non-blocking before the synchronous risk-checked ledger write."""
     if not _paper_storage_is_durable():
         return None
+    if _paper_symbol_cooldown_remaining_seconds(str(item.get("symbol", ""))) > 0:
+        return None
     if item.get("classification") != "multi_timeframe_watch_long":
         return None
     score = item.get("opportunity_score")
@@ -1857,6 +1892,7 @@ def paper_automation_status():
             "maximum_estimated_total_cost_percent": PAPER_AUTO_MAX_ESTIMATED_COST_PERCENT,
             "minimum_top10_depth_toman": PAPER_AUTO_MIN_SIDE_DEPTH_TOMAN,
             "maximum_new_entries_per_scan": 1,
+            "stop_loss_symbol_cooldown_seconds": PAPER_AUTO_STOP_LOSS_COOLDOWN_SECONDS,
         },
         "live_trading_enabled": False,
         "note": "اسکن بازار ادامه دارد؛ ورود آزمایشی فقط با ذخیره‌سازی دائمی PostgreSQL فعال می‌شود. توقف سرویس رایگان Render اجرای زمان‌بندی را متوقف می‌کند.",
