@@ -3142,7 +3142,7 @@ async def _paper_forex_scan_loop():
         try:
             # Bound the complete provider round-trip. A timeout is isolated to
             # this worker and never blocks the crypto/Nobitex scan loop.
-            forex_report = await asyncio.wait_for(scan_forex_opportunities(), timeout=240.0)
+            forex_report = await asyncio.wait_for(scan_forex_opportunities(), timeout=540.0)
             PAPER_AUTO_SCAN_STATE["last_forex_scan_summary"] = {
                 "provider": forex_report.get("provider"),
                 "enabled": forex_report.get("enabled", True),
