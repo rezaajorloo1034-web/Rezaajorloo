@@ -1,4 +1,5 @@
 import asyncio
+from datetime import timedelta
 
 from fastapi import HTTPException
 
@@ -115,7 +116,7 @@ def test_auto_paper_entry_blocks_recent_stop_loss_reentry(monkeypatch):
 
 def test_paper_symbol_cooldown_expires_and_does_not_apply_after_take_profit(monkeypatch):
     account = _isolated_account(monkeypatch)
-    closed_at = main.datetime.now(main.timezone.utc) - main.timedelta(seconds=main.PAPER_AUTO_STOP_LOSS_COOLDOWN_SECONDS + 5)
+    closed_at = main.datetime.now(main.timezone.utc) - timedelta(seconds=main.PAPER_AUTO_STOP_LOSS_COOLDOWN_SECONDS + 5)
     account["journal"].append({
         "symbol": "TESTIRT", "exit_reason": "stop_loss", "closed_at": closed_at.isoformat(),
     })
