@@ -70,7 +70,10 @@ def parse_orderbook(symbol: str, payload: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(raw, list):
             return []
         out = []
-        for row in raw[:20]:
+        # Kraken's REST book can arrive with bid levels ordered from the
+        # least competitive level upward. Parse the full side before selecting
+        # depth; truncating the first 20 can discard the actual best bid.
+        for row in raw:
             if not isinstance(row, (list, tuple)) or len(row) < 2:
                 continue
             try:
@@ -83,6 +86,11 @@ def parse_orderbook(symbol: str, payload: dict[str, Any]) -> dict[str, Any]:
     bids, asks = levels("bids"), levels("asks")
     if not bids or not asks:
         raise KrakenFuturesError(f"Kraken orderbook for {symbol} is empty or malformed.")
+    # Normalize best executable prices to index zero regardless of provider
+    # ordering: highest bid first, lowest ask first. Keep only useful depth.
+    bids.sort(key=lambda level: level["price"], reverse=True)
+    asks.sort(key=lambda level: level["price"])
+    bids, asks = bids[:20], asks[:20]
     return {
         "exchange": "kraken",
         "market_type": "derivatives_perpetual",

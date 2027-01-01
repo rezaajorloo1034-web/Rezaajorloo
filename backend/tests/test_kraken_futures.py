@@ -28,6 +28,20 @@ def test_orderbook_normalizes_kraken_futures_depth():
     assert book["asks"][0]["price"] == 101.0
 
 
+def test_orderbook_sorts_full_depth_before_selecting_best_levels():
+    # Deliberately reverse the usual market ordering and put the best bid
+    # beyond the first 20 raw rows, as observed in the live Kraken response.
+    bids = [[float(price), 1] for price in range(100, 125)]
+    asks = [[float(price), 1] for price in range(130, 105, -1)]
+    book = parse_orderbook("PF_XBTUSD", {
+        "orderBook": {"bids": bids, "asks": asks},
+    })
+    assert book["bids"][0]["price"] == 124.0
+    assert book["asks"][0]["price"] == 106.0
+    assert len(book["bids"]) == 20
+    assert len(book["asks"]) == 20
+
+
 def test_mark_price_must_match_symbol():
     assert parse_mark_price({"ticker": {"symbol": "PF_XBTUSD", "markPrice": 123}}, "PF_XBTUSD") == 123
     try:
