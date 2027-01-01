@@ -445,3 +445,10 @@ def test_daily_realized_summary_separates_gross_loss_from_net_pnl(monkeypatch):
         "net_pnl_toman": -50.0,
         "closed_trade_count": 2,
     }
+
+
+
+def test_scan_interval_waits_only_until_next_fixed_start_time(monkeypatch):
+    monkeypatch.setattr(main.time, "monotonic", lambda: 130.0)
+    assert main._scan_interval_sleep_seconds(100.0, 60.0) == 30.0
+    assert main._scan_interval_sleep_seconds(100.0, 30.0) == 0.0
