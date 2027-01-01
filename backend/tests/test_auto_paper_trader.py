@@ -230,6 +230,7 @@ def test_automatic_scan_covers_irt_and_usdt_but_only_irt_can_auto_enter(monkeypa
         return False
 
     monkeypatch.setattr(main, "scan_nobitex_opportunities", fake_scan)
+    monkeypatch.setattr(main, "_paper_storage_is_durable", lambda: True)
     monkeypatch.setattr(main, "_auto_open_paper_candidate_async", no_entry)
     monkeypatch.setattr(main, "get_usd_market_context", usd_context)
     monkeypatch.setattr(main, "_send_telegram_alert", no_alert)
