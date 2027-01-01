@@ -545,3 +545,35 @@ def score_opportunity(
     if five_min.get("setup") == "watch_long" or fifteen_min.get("setup") == "watch_long":
         return score, "timeframe_conflict_watch_only", "ناهم‌جهتی تایم‌فریم‌ها؛ فقط زیرنظر"
     return score, "no_confirmed_setup", "شرایط ورود هم‌زمان تأیید نشد"
+
+
+def score_directional_opportunity(
+    five_min: dict[str, Any],
+    fifteen_min: dict[str, Any],
+    pressure: str | None,
+    estimated_total_cost_percent: float,
+    persistent_pressure: bool = False,
+) -> tuple[float | None, str, str, str | None]:
+    """Symmetric multi-timeframe BUY/SELL watch scoring; never submits an order."""
+    if five_min.get("status") != "analyzed" or fifteen_min.get("status") != "analyzed":
+        return None, "technical_data_unavailable", "داده دو تایم‌فریم برای تحلیل جهت کافی نیست.", None
+    long_aligned = five_min.get("setup") == "watch_long" and fifteen_min.get("setup") == "watch_long"
+    short_aligned = five_min.get("bearish_setup") == "watch_short" and fifteen_min.get("bearish_setup") == "watch_short"
+    if long_aligned and short_aligned:
+        return None, "directional_conflict_watch_only", "جهت‌های محاسبه‌شده متناقض‌اند؛ فقط زیرنظر.", None
+    direction = "BUY" if long_aligned else ("SELL" if short_aligned else None)
+    if direction is None:
+        return None, "no_confirmed_directional_setup", "دو تایم‌فریم هم‌جهت نیستند؛ ورود تأیید نشد.", None
+    expected_pressure = "buy_side" if direction == "BUY" else "sell_side"
+    pressure_adjustment = 3 if pressure == expected_pressure else (-15 if pressure in ("buy_side", "sell_side") else 0)
+    cost_penalty = min(max(0.0, float(estimated_total_cost_percent or 0.0)) * 5, 10)
+    if direction == "BUY":
+        raw_score = (int(five_min.get("technical_score") or 0) + int(fifteen_min.get("technical_score") or 0)) / 2
+    else:
+        raw_score = (int(five_min.get("bearish_technical_score") or 0) + int(fifteen_min.get("bearish_technical_score") or 0)) / 2
+    score = round(max(0.0, min(100.0, raw_score + pressure_adjustment - cost_penalty)), 2)
+    if pressure != expected_pressure or not persistent_pressure:
+        return score, "confirmation_pending_watch_only", f"جهت {direction} از نظر تکنیکال هم‌راستاست اما فشار متناظر دفتر سفارش هنوز پایدار تأیید نشده است.", direction
+    if direction == "SELL":
+        return score, "multi_timeframe_watch_short", "روند نزولی در دو تایم‌فریم و فشار فروش پایدار؛ نامزد فروش آزمایشی پس از کنترل ریسک.", direction
+    return score, "multi_timeframe_watch_long", "روند صعودی در دو تایم‌فریم و فشار خرید پایدار؛ نامزد خرید آزمایشی پس از کنترل ریسک.", direction
