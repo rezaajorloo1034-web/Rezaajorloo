@@ -5,13 +5,18 @@ volume absent rather than inventing a volume series.
 """
 from __future__ import annotations
 
+import asyncio
 import os
+import time
 from datetime import datetime, timezone
 from typing import Any
 
 import httpx
 
 BASE_URL = "https://api.twelvedata.com"
+_REQUEST_LOCK = asyncio.Lock()
+_LAST_REQUEST_MONOTONIC = 0.0
+MIN_REQUEST_SPACING_SECONDS = 8.5
 DEFAULT_FX_SYMBOLS = ("EUR/USD", "GBP/USD", "USD/JPY", "XAU/USD", "XAG/USD")
 
 
@@ -33,18 +38,24 @@ def _parse_utc_timestamp(value: str) -> int:
 
 
 async def _get(path: str, params: dict[str, Any]) -> dict[str, Any]:
+    global _LAST_REQUEST_MONOTONIC
     key = configured_api_key()
     if not key:
         raise TwelveDataError("TWELVEDATA_API_KEY is not configured.")
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(12.0, connect=5.0)) as client:
-            response = await client.get(
-                f"{BASE_URL}{path}",
-                params=params,
-                headers={"Authorization": f"apikey {key}"},
-            )
-            response.raise_for_status()
-            payload = response.json()
+        async with _REQUEST_LOCK:
+            wait_seconds = MIN_REQUEST_SPACING_SECONDS - (time.monotonic() - _LAST_REQUEST_MONOTONIC)
+            if wait_seconds > 0:
+                await asyncio.sleep(wait_seconds)
+            _LAST_REQUEST_MONOTONIC = time.monotonic()
+            async with httpx.AsyncClient(timeout=httpx.Timeout(12.0, connect=5.0)) as client:
+                response = await client.get(
+                    f"{BASE_URL}{path}",
+                    params=params,
+                    headers={"Authorization": f"apikey {key}"},
+                )
+                response.raise_for_status()
+                payload = response.json()
     except (httpx.HTTPError, ValueError) as exc:
         raise TwelveDataError(f"Twelve Data request failed: {type(exc).__name__}") from exc
     if not isinstance(payload, dict):
