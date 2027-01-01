@@ -129,7 +129,12 @@ def test_paper_dashboard_combines_live_status_and_account(monkeypatch):
         "trade_id": "1", "symbol": "TESTIRT", "status": "open",
         "position_value_toman": 1_000_000.0, "planned_loss_toman": 10_000.0,
     }
-    result = main.paper_dashboard()
+
+    async def usd_context():
+        return {"status": "ok", "trend": "sideways"}
+
+    monkeypatch.setattr(main, "get_usd_market_context", usd_context)
+    result = asyncio.run(main.paper_dashboard())
 
     assert result["mode"] == "paper"
     assert result["account"]["open_position_count"] == 1
