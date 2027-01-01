@@ -313,11 +313,11 @@ def analyze_candles(
         else "no_setup"
     )
     short_stop = last_close + (1.5 * atr14) if atr14 is not None else None
-    short_target = entry_price - (3.0 * atr14) if atr14 is not None else None
+    short_target = last_close - (3.0 * atr14) if atr14 is not None else None
     valid_short_price_order = (
         short_target is not None and short_stop is not None
         and isfinite(short_target) and isfinite(short_stop)
-        and 0 < short_target < entry_price < short_stop
+        and 0 < short_target < last_close < short_stop
     )
     if not valid_short_price_order:
         bearish_setup = "no_setup"
