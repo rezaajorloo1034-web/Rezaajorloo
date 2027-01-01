@@ -1682,7 +1682,7 @@ async def scan_kraken_futures_opportunities(
 
 @app.get("/scan/forex/opportunities")
 async def scan_forex_opportunities():
-    """Read-only major FX scan; no invented volume and no automatic entries."""
+    """Read-only FX signal scan; paper execution requires fresh quotes and risk checks."""
     if not twelvedata_is_configured():
         return {
             "provider": "twelve_data",
@@ -1722,10 +1722,20 @@ async def scan_forex_opportunities():
         five_age = now_ts - five_close_time
         fifteen_age = now_ts - fifteen_close_time
         quote_age = now_ts - int(quote.get("quote_timestamp_unix") or 0)
-        if not (0 <= five_age <= 600 and 0 <= fifteen_age <= 900 and abs(five_close_time - fifteen_close_time) <= 900 and 0 <= quote_age <= 180):
+        stale_reasons = []
+        if not 0 <= five_age <= 600:
+            stale_reasons.append("5m_candle_stale_or_future")
+        if not 0 <= fifteen_age <= 900:
+            stale_reasons.append("15m_candle_stale_or_future")
+        if abs(five_close_time - fifteen_close_time) > 900:
+            stale_reasons.append("timeframe_close_skew_above_15m")
+        if not 0 <= quote_age <= 180:
+            stale_reasons.append("quote_stale_or_future")
+        if stale_reasons:
             return {
                 "symbol": symbol,
                 "status": "stale_or_misaligned_data",
+                "stale_reasons": stale_reasons,
                 "latest_5m_close_time": five_close_time,
                 "latest_15m_close_time": fifteen_close_time,
                 "quote_age_seconds": quote_age,
@@ -2079,6 +2089,8 @@ def _open_global_paper_trade(
     if not _paper_storage_is_durable():
         return {"rejected_reason": "durable_postgresql_storage_unavailable"}
     with GLOBAL_PAPER_ACCOUNT_LOCK:
+        previous_cash = float(GLOBAL_PAPER_ACCOUNT["cash_usd"])
+        previous_next_trade_id = int(GLOBAL_PAPER_ACCOUNT["next_trade_id"])
         result = open_global_position(
             GLOBAL_PAPER_ACCOUNT,
             symbol=symbol,
@@ -2673,6 +2685,11 @@ def _fx_entry_snapshot_block_reason(item: dict[str, Any], now_ts: int) -> str | 
     """Reject stale FX candle snapshots before any fresh quote is requested."""
     five_close = int(item.get("latest_5m_close_time") or 0)
     fifteen_close = int(item.get("latest_15m_close_time") or 0)
+    try:
+        five_close = int(item.get("latest_5m_close_time") or 0)
+        fifteen_close = int(item.get("latest_15m_close_time") or 0)
+    except (TypeError, ValueError, OverflowError):
+        return "fx_technical_snapshot_stale"
     if not (0 <= now_ts - five_close <= 600 and 0 <= now_ts - fifteen_close <= 900):
         return "fx_technical_snapshot_stale"
     return None
@@ -3281,19 +3298,29 @@ async def _paper_forex_scan_loop():
             PAPER_AUTO_SCAN_STATE["last_forex_scan_error"] = None
             forex_classification_counts: dict[str, int] = {}
             forex_status_counts: dict[str, int] = {}
+            forex_stale_reason_counts: dict[str, int] = {}
+            forex_error_type_counts: dict[str, int] = {}
             for scanned_item in forex_report.get("results", []):
                 classification = str(scanned_item.get("classification") or "unclassified")
                 status = str(scanned_item.get("status") or "unclassified")
                 forex_classification_counts[classification] = forex_classification_counts.get(classification, 0) + 1
                 forex_status_counts[status] = forex_status_counts.get(status, 0) + 1
+                for stale_reason in scanned_item.get("stale_reasons", []):
+                    key = str(stale_reason)
+                    forex_stale_reason_counts[key] = forex_stale_reason_counts.get(key, 0) + 1
+                for error in (scanned_item.get("errors") or {}).values():
+                    error_type = str(error).split(":", 1)[0][:60]
+                    forex_error_type_counts[error_type] = forex_error_type_counts.get(error_type, 0) + 1
             logger.warning(
-                "paper_forex_scan_completed enabled=%s symbols=%s buy=%s sell=%s classifications=%s statuses=%s",
+                "paper_forex_scan_completed enabled=%s symbols=%s buy=%s sell=%s classifications=%s statuses=%s stale_reasons=%s error_types=%s",
                 forex_report.get("enabled", True),
                 forex_report.get("symbols_scanned", 0),
                 forex_report.get("buy_watch_count", 0),
                 forex_report.get("sell_watch_count", 0),
                 forex_classification_counts,
                 forex_status_counts,
+                forex_stale_reason_counts,
+                forex_error_type_counts,
             )
             await asyncio.sleep(1800)
         except asyncio.CancelledError:
