@@ -72,3 +72,16 @@ def test_directional_scoring_confirms_buy_with_persistent_buy_pressure():
     )
     assert classification == "multi_timeframe_watch_long"
     assert direction == "BUY"
+
+
+def test_sell_pressure_requires_three_consecutive_observations():
+    from app.main import _record_orderbook_pressure
+
+    symbol = "BINANCE:TESTSELLPRESSURE"
+    first = _record_orderbook_pressure(symbol, "sell_side", 1_800_300_000)
+    second = _record_orderbook_pressure(symbol, "sell_side", 1_800_300_060)
+    third = _record_orderbook_pressure(symbol, "sell_side", 1_800_300_120)
+    assert first["persistent_sell_pressure"] is False
+    assert second["persistent_sell_pressure"] is False
+    assert third["persistent_sell_pressure"] is True
+    assert third["consecutive_sell_scans"] == 3
