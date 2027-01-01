@@ -1010,10 +1010,16 @@ async def scan_binance_opportunities(
     limit: int = Query(20, ge=5, le=40, description="تعداد بازارهای برتر USDT برای غربال؛ فقط داده عمومی"),
 ):
     """Read-only Binance Spot scanner. Results are watch-only; no paper or live orders."""
+    logger.warning("paper_binance_universe_started requested_limit=%s", limit)
     try:
-        symbols = await get_binance_spot_universe(limit=min(limit * 2, 40))
-    except BinanceDataError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        symbols = await asyncio.wait_for(
+            get_binance_spot_universe(limit=min(limit * 2, 40)),
+            timeout=15.0,
+        )
+    except (BinanceDataError, asyncio.TimeoutError) as exc:
+        logger.exception("paper_binance_universe_failed error=%s", type(exc).__name__)
+        raise HTTPException(status_code=502, detail=f"Binance market universe unavailable: {type(exc).__name__}") from exc
+    logger.warning("paper_binance_universe_completed symbols=%s", len(symbols))
 
     semaphore = asyncio.Semaphore(5)
     async def inspect_book(symbol: str):
@@ -1040,6 +1046,10 @@ async def scan_binance_opportunities(
     )
     observed = [item for item in book_results if isinstance(item, dict)]
     errors = sum(1 for item in book_results if isinstance(item, Exception))
+    logger.warning(
+        "paper_binance_orderbooks_completed requested=%s observed=%s errors=%s",
+        len(symbols), len(observed), errors,
+    )
     candidates = [
         item for item in observed
         if float(item.get("spread_percent") or 999) <= 0.75
@@ -1155,6 +1165,12 @@ async def scan_binance_opportunities(
 
     if technical_targets:
         await asyncio.gather(*(inspect_technical(item) for item in technical_targets))
+    logger.warning(
+        "paper_binance_technical_completed analyzed=%s buy_watch=%s sell_watch=%s",
+        sum(1 for item in shortlist if item.get("technical_analysis") is not None),
+        sum(1 for item in shortlist if item.get("classification") == "multi_timeframe_watch_long"),
+        sum(1 for item in shortlist if item.get("classification") == "multi_timeframe_watch_short"),
+    )
     for item in shortlist:
         if "technical_analysis" not in item:
             item["technical_analysis"] = None
@@ -2111,7 +2127,11 @@ async def _automatic_scan_cycle() -> None:
         # Binance is an independent global-market feed. Its failures are isolated
         # and it is strictly watch-only; it never opens paper or live positions.
         try:
-            binance_report = await scan_binance_opportunities(limit=20)
+            logger.warning("paper_binance_scan_started")
+            binance_report = await asyncio.wait_for(
+                scan_binance_opportunities(limit=10),
+                timeout=90.0,
+            )
             PAPER_AUTO_SCAN_STATE["last_binance_scan_summary"] = {
                 "exchange": binance_report.get("exchange"),
                 "market_type": binance_report.get("market_type"),
@@ -2136,7 +2156,7 @@ async def _automatic_scan_cycle() -> None:
         except Exception as exc:
             errors["Binance"] = str(exc)[:300]
             PAPER_AUTO_SCAN_STATE["last_binance_scan_error"] = str(exc)[:300]
-            logger.exception("paper_binance_scan_failed")
+            logger.exception("paper_binance_scan_failed error=%s", type(exc).__name__)
         else:
             PAPER_AUTO_SCAN_STATE["last_binance_scan_error"] = None
 
