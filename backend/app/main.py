@@ -1239,7 +1239,9 @@ async def scan_binance_opportunities(
         "market_type": "spot",
         "quote_currency": "USDT",
         "available_market_count": len(symbols),
+        "market_symbols": symbols,
         "observed_market_count": len(observed),
+        "spread_statistics": spread_statistics,
         "orderbook_candidate_count": len(candidates),
         "technical_analysis_count": len(technical_targets),
         "confirmed_multi_timeframe_watch_count": sum(
@@ -1286,6 +1288,37 @@ async def scan_binance_futures_opportunities(
     books = await asyncio.gather(*(inspect_book(symbol) for symbol in symbols), return_exceptions=True)
     observed = [item for item in books if isinstance(item, dict)]
     errors = sum(1 for item in books if isinstance(item, Exception))
+    spread_values = sorted(
+        float(item["spread_percent"])
+        for item in observed
+        if item.get("spread_percent") is not None and float(item["spread_percent"]) >= 0
+    )
+    if spread_values:
+        mid_index = len(spread_values) // 2
+        median_spread = (
+            spread_values[mid_index] if len(spread_values) % 2
+            else (spread_values[mid_index - 1] + spread_values[mid_index]) / 2
+        )
+        spread_statistics = {
+            "min_percent": round(spread_values[0], 6),
+            "median_percent": round(median_spread, 6),
+            "max_percent": round(spread_values[-1], 6),
+            "within_0_5_percent": sum(value <= 0.5 for value in spread_values),
+            "within_1_percent": sum(value <= 1.0 for value in spread_values),
+            "within_1_5_percent": sum(value <= 1.5 for value in spread_values),
+        }
+    else:
+        spread_statistics = {"available": False}
+    logger.warning(
+        "paper_kraken_spread_diagnostics markets=%s min=%s median=%s max=%s within_0_5=%s within_1=%s within_1_5=%s",
+        len(spread_values),
+        spread_statistics.get("min_percent"),
+        spread_statistics.get("median_percent"),
+        spread_statistics.get("max_percent"),
+        spread_statistics.get("within_0_5_percent"),
+        spread_statistics.get("within_1_percent"),
+        spread_statistics.get("within_1_5_percent"),
+    )
     candidates = [item for item in observed if float(item.get("spread_percent") or 999) <= 0.50]
     candidates.sort(key=lambda item: (
         item.get("estimated_total_cost_percent", 999),
