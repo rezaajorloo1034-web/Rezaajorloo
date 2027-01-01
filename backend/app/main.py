@@ -23,6 +23,8 @@ from .exchanges.ramzinex import get_pairs as get_ramzinex_pairs, get_orderbook a
 from .diagnostics import router as diagnostics_router
 from .macro import get_usd_market_context
 from .exchanges.binance import get_spot_universe as get_binance_spot_universe, get_orderbook as get_binance_orderbook, get_klines as get_binance_klines, ExchangeDataError as BinanceDataError
+from .exchanges.binance_futures import get_futures_universe, get_futures_orderbook, get_futures_klines, get_mark_price as get_binance_futures_mark_price, BinanceFuturesError
+from .global_paper import new_account as new_global_paper_account, open_position as open_global_position, close_position as close_global_position, mark_position as mark_global_position, account_snapshot as global_account_snapshot
 from .exchanges.twelvedata import DEFAULT_FX_SYMBOLS, is_configured as twelvedata_is_configured, get_fx_candles, get_fx_quote, TwelveDataError
 
 logger = logging.getLogger("hamrah_trader.paper")
@@ -1260,6 +1262,117 @@ async def scan_binance_opportunities(
     }
 
 
+@app.get("/scan/binance/futures/opportunities")
+async def scan_binance_futures_opportunities(
+    limit: int = Query(10, ge=5, le=20, description="تعداد قراردادهای دائمی USDT برتر"),
+):
+    """Scan Binance USD-M perpetual futures for symmetric BUY/SELL setups; no exchange orders."""
+    symbols = await asyncio.wait_for(get_futures_universe(limit=min(limit * 2, 40)), timeout=15.0)
+    semaphore = asyncio.Semaphore(4)
+    async def inspect_book(symbol: str):
+        async with semaphore:
+            book = await get_futures_orderbook(symbol)
+        analysis = analyze_orderbook(book)
+        if analysis.get("status") != "observed":
+            return None
+        analysis["estimated_total_cost_percent"] = round(
+            float(analysis.get("spread_percent") or 0.0) + 0.10 + 0.10, 8
+        )
+        analysis["asset_class"] = "crypto_usdt_m_perpetual"
+        analysis["short_selling_supported"] = True
+        return analysis
+
+    books = await asyncio.gather(*(inspect_book(symbol) for symbol in symbols), return_exceptions=True)
+    observed = [item for item in books if isinstance(item, dict)]
+    errors = sum(1 for item in books if isinstance(item, Exception))
+    candidates = [item for item in observed if float(item.get("spread_percent") or 999) <= 0.50]
+    candidates.sort(key=lambda item: (
+        item.get("estimated_total_cost_percent", 999),
+        -abs(float(item.get("notional_imbalance") or 0)),
+    ))
+    shortlist = candidates[:min(limit, 10)]
+
+    async def inspect_technical(item: dict[str, Any]):
+        symbol = str(item["symbol"])
+        async with semaphore:
+            histories = await asyncio.gather(
+                get_futures_klines(symbol, "5m", 100),
+                get_futures_klines(symbol, "15m", 100),
+                return_exceptions=True,
+            )
+        now_ts = int(datetime.now(timezone.utc).timestamp())
+        analyses = {}
+        for label, history, interval in (("5m", histories[0], 300), ("15m", histories[1], 900)):
+            if isinstance(history, Exception):
+                analyses[label] = {"status": "unavailable", "message": str(history)[:160]}
+                continue
+            if len(history) < 55:
+                analyses[label] = {"status": "insufficient_data", "candle_count": len(history)}
+                continue
+            close_time = int(history[-1]["time"]) + interval
+            age = now_ts - close_time
+            if age < 0 or age > (600 if interval == 300 else 900):
+                analyses[label] = {"status": "unavailable", "data_quality_flags": ["stale_or_future_snapshot"]}
+                continue
+            analyses[label] = analyze_candles(
+                history, expected_interval_seconds=interval, calculate_position_size=False
+            )
+            analyses[label]["latest_closed_candle_time"] = close_time
+            analyses[label]["snapshot_age_seconds"] = age
+        item["technical_analysis"] = analyses
+        five, fifteen = analyses["5m"], analyses["15m"]
+        aligned = (
+            five.get("status") == "analyzed" and fifteen.get("status") == "analyzed"
+            and abs(int(five.get("latest_closed_candle_time", 0)) - int(fifteen.get("latest_closed_candle_time", 0))) <= 900
+        )
+        pressure = item.get("orderbook_pressure")
+        history = _record_orderbook_pressure(
+            f"BINANCE_FUTURES:{symbol}", str(pressure or "balanced"), now_ts
+        )
+        persistent = (
+            pressure == "buy_side" and history.get("persistent_buy_pressure")
+        ) or (
+            pressure == "sell_side" and history.get("persistent_sell_pressure")
+        )
+        item["pressure_persistence"] = history
+        if aligned:
+            score, classification, label, direction = score_directional_opportunity(
+                five, fifteen, pressure, float(item.get("estimated_total_cost_percent") or 0.0), bool(persistent)
+            )
+        else:
+            score, classification, label, direction = None, "technical_data_unavailable", "داده معتبر دو تایم‌فریم موجود نیست.", None
+        item.update({
+            "trade_direction": direction,
+            "opportunity_score": score,
+            "classification": classification,
+            "classification_label": label,
+            "trade_signal": direction if classification in ("multi_timeframe_watch_long", "multi_timeframe_watch_short") else None,
+            "entry_price_reference": item.get("best_ask") if direction == "BUY" else item.get("best_bid"),
+            "automatic_paper_entry_enabled": True,
+            "live_trading_enabled": False,
+        })
+        return item
+
+    await asyncio.gather(*(inspect_technical(item) for item in shortlist))
+    shortlist.sort(key=lambda item: (item.get("opportunity_score") is None, -(item.get("opportunity_score") or 0)))
+    return {
+        "exchange": "binance",
+        "market_type": "usdt_m_perpetual",
+        "quote_currency": "USDT",
+        "short_selling_supported": True,
+        "available_market_count": len(symbols),
+        "observed_market_count": len(observed),
+        "orderbook_candidate_count": len(candidates),
+        "technical_analysis_count": len(shortlist),
+        "buy_watch_count": sum(1 for item in shortlist if item.get("classification") == "multi_timeframe_watch_long"),
+        "sell_watch_count": sum(1 for item in shortlist if item.get("classification") == "multi_timeframe_watch_short"),
+        "request_error_count": errors,
+        "results": shortlist,
+        "paper_auto_entry_enabled": _paper_storage_is_durable(),
+        "live_trading_enabled": False,
+    }
+
+
 @app.get("/scan/forex/opportunities")
 async def scan_forex_opportunities():
     """Read-only major FX scan; no invented volume and no automatic entries."""
@@ -1433,6 +1546,14 @@ PAPER_ACCOUNT = {
 }
 PAPER_STORAGE_MODE = "memory_fallback"
 
+# Independent USD-denominated paper ledger for global markets; starts with virtual capital only.
+GLOBAL_PAPER_ACCOUNT = new_global_paper_account(10_000.0)
+GLOBAL_PAPER_ACCOUNT_LOCK = threading.RLock()
+GLOBAL_PAPER_FEE_RATE = 0.0005
+GLOBAL_PAPER_EXIT_SLIPPAGE_RATE = 0.0005
+GLOBAL_PAPER_MIN_SCORE = 80.0
+GLOBAL_PAPER_MAX_COST_PERCENT = 0.75
+
 
 def _paper_daily_realized_loss_toman(now: datetime | None = None) -> float:
     """Conservative sum of realized losses closed on the current UTC date."""
@@ -1572,6 +1693,114 @@ def _initialize_paper_storage():
     PAPER_STORAGE_MODE = "postgresql"
 
 
+def _initialize_global_paper_storage():
+    """Create/restore an isolated USD paper ledger in the existing durable PostgreSQL database."""
+    if not DATABASE_URL:
+        return
+    with _db_connect() as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS global_paper_account (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                starting_capital_usd DOUBLE PRECISION NOT NULL,
+                cash_usd DOUBLE PRECISION NOT NULL,
+                next_trade_id INTEGER NOT NULL
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS global_paper_trades (
+                trade_id TEXT PRIMARY KEY,
+                status TEXT NOT NULL,
+                trade_data JSONB NOT NULL
+            )
+        """)
+        account = conn.execute(
+            "SELECT starting_capital_usd, cash_usd, next_trade_id FROM global_paper_account WHERE id = 1"
+        ).fetchone()
+        if account is None:
+            conn.execute(
+                "INSERT INTO global_paper_account (id, starting_capital_usd, cash_usd, next_trade_id) VALUES (1, %s, %s, 1)",
+                (GLOBAL_PAPER_ACCOUNT["starting_capital_usd"], GLOBAL_PAPER_ACCOUNT["cash_usd"]),
+            )
+        else:
+            GLOBAL_PAPER_ACCOUNT["starting_capital_usd"] = float(account[0])
+            GLOBAL_PAPER_ACCOUNT["cash_usd"] = float(account[1])
+            GLOBAL_PAPER_ACCOUNT["next_trade_id"] = int(account[2])
+            GLOBAL_PAPER_ACCOUNT["positions"] = {}
+            GLOBAL_PAPER_ACCOUNT["journal"] = []
+            for (trade,) in conn.execute("SELECT trade_data FROM global_paper_trades ORDER BY trade_id").fetchall():
+                if trade.get("status") == "open":
+                    GLOBAL_PAPER_ACCOUNT["positions"][str(trade["trade_id"])] = trade
+                else:
+                    GLOBAL_PAPER_ACCOUNT["journal"].append(trade)
+
+
+def _persist_global_paper_account():
+    if not DATABASE_URL:
+        return
+    with _db_connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO global_paper_account (id, starting_capital_usd, cash_usd, next_trade_id)
+            VALUES (1, %s, %s, %s)
+            ON CONFLICT (id) DO UPDATE SET
+                starting_capital_usd = EXCLUDED.starting_capital_usd,
+                cash_usd = EXCLUDED.cash_usd,
+                next_trade_id = EXCLUDED.next_trade_id
+            """,
+            (
+                GLOBAL_PAPER_ACCOUNT["starting_capital_usd"],
+                GLOBAL_PAPER_ACCOUNT["cash_usd"],
+                GLOBAL_PAPER_ACCOUNT["next_trade_id"],
+            ),
+        )
+        conn.execute("DELETE FROM global_paper_trades")
+        for trade in list(GLOBAL_PAPER_ACCOUNT["positions"].values()) + GLOBAL_PAPER_ACCOUNT["journal"]:
+            conn.execute(
+                "INSERT INTO global_paper_trades (trade_id, status, trade_data) VALUES (%s, %s, %s)",
+                (trade["trade_id"], trade["status"], Jsonb(trade)),
+            )
+
+
+def _open_global_paper_trade(
+    *, symbol: str, market: str, side: str, entry: float, stop: float,
+    target: float, score: float, quote_currency: str
+) -> dict[str, Any]:
+    if not _paper_storage_is_durable():
+        return {"rejected_reason": "durable_postgresql_storage_unavailable"}
+    with GLOBAL_PAPER_ACCOUNT_LOCK:
+        result = open_global_position(
+            GLOBAL_PAPER_ACCOUNT,
+            symbol=symbol,
+            market=market,
+            side=side,
+            entry_price=entry,
+            stop_price=stop,
+            target_price=target,
+            score=score,
+            fee_rate=GLOBAL_PAPER_FEE_RATE,
+            risk_fraction=0.005,
+            max_open_risk_fraction=0.02,
+            max_exposure_fraction=0.20,
+            max_positions=5,
+        )
+        if result.get("trade"):
+            result["trade"]["quote_currency"] = quote_currency
+            _persist_global_paper_account()
+        return result
+
+
+def _close_global_paper_trade(trade_id: str, price: float, reason: str) -> dict[str, Any] | None:
+    with GLOBAL_PAPER_ACCOUNT_LOCK:
+        closed = close_global_position(
+            GLOBAL_PAPER_ACCOUNT, trade_id, price, reason,
+            fee_rate=GLOBAL_PAPER_FEE_RATE,
+            slippage_rate=GLOBAL_PAPER_EXIT_SLIPPAGE_RATE,
+        )
+        if closed:
+            _persist_global_paper_account()
+        return closed
+
+
 def _paper_storage_is_durable() -> bool:
     """Only PostgreSQL-backed paper ledgers are safe for automatic entries."""
     return bool(DATABASE_URL) and PAPER_STORAGE_MODE == "postgresql"
@@ -1608,6 +1837,10 @@ PAPER_AUTO_SCAN_STATE = {
     "last_usdt_market_context": None,
     "last_forex_scan_at": None,
     "last_forex_scan_summary": None,
+    "last_futures_scan_at": None,
+    "last_futures_scan_summary": None,
+    "last_global_paper_entries": [],
+    "last_global_paper_entry_diagnostics": None,
 }
 PAPER_AUTO_SCAN_TASK = None
 PAPER_AUTO_SCAN_LOCK = asyncio.Lock()
@@ -1750,6 +1983,40 @@ async def _paper_monitor_loop():
                             f"سود/زیان خالص تخمینی: {closed['realized_pnl_toman']:,.0f} تومان\n"
                             f"شناسه معامله: {trade_id}"
                         )
+            # Global positions are marked independently from the IRT/Nobitex ledger.
+            for trade_id, snapshot in list(GLOBAL_PAPER_ACCOUNT["positions"].items()):
+                try:
+                    if snapshot.get("market") == "binance_usdm":
+                        mark = await get_binance_futures_mark_price(snapshot["symbol"])
+                        exit_quote = mark
+                    elif snapshot.get("market") == "twelve_data_fx":
+                        fx_quote = await get_fx_quote(snapshot["symbol"])
+                        exit_quote = float(fx_quote.get("bid") if snapshot["side"] == "LONG" else fx_quote.get("ask") or 0)
+                        if exit_quote <= 0:
+                            continue
+                    else:
+                        continue
+                except Exception:
+                    continue
+                with GLOBAL_PAPER_ACCOUNT_LOCK:
+                    reason = mark_global_position(GLOBAL_PAPER_ACCOUNT, trade_id, exit_quote)
+                if reason:
+                    closed = _close_global_paper_trade(trade_id, exit_quote, reason)
+                    if closed:
+                        closed_this_cycle.append({
+                            "trade_id": trade_id,
+                            "symbol": snapshot["symbol"],
+                            "market": snapshot.get("market"),
+                            "side": snapshot.get("side"),
+                            "exit_reason": reason,
+                            "realized_pnl_usd": closed["realized_pnl_usd"],
+                        })
+                        await _send_telegram_alert(
+                            f"🔔 معامله جهانی آزمایشی بسته شد: {snapshot['symbol']} {snapshot['side']}\n"
+                            f"علت: {'حد سود' if reason == 'take_profit' else 'حد ضرر'}\n"
+                            f"سود/زیان خالص: {closed['realized_pnl_usd']:.2f} USD\n"
+                            f"شناسه: {trade_id}"
+                        )
             PAPER_MONITOR_STATE["last_check_at"] = datetime.now(timezone.utc).isoformat()
             PAPER_MONITOR_STATE["last_error"] = None
             PAPER_MONITOR_STATE["last_closed_trades"] = closed_this_cycle
@@ -1767,6 +2034,7 @@ async def start_paper_monitor():
     global PAPER_MONITOR_TASK, PAPER_AUTO_SCAN_TASK
     logger.warning("paper_background_startup_begin")
     _initialize_paper_storage()
+    _initialize_global_paper_storage()
     if PAPER_MONITOR_TASK is None or PAPER_MONITOR_TASK.done():
         PAPER_MONITOR_TASK = asyncio.create_task(_paper_monitor_loop())
     if PAPER_AUTO_SCAN_TASK is None or PAPER_AUTO_SCAN_TASK.done():
@@ -1824,6 +2092,36 @@ class PaperOpenRequest(BaseModel):
 
 class PaperCloseRequest(BaseModel):
     exit_price: float = Field(gt=0, allow_inf_nan=False)
+
+@app.get("/paper/global/account")
+def global_paper_account():
+    return {
+        **global_account_snapshot(GLOBAL_PAPER_ACCOUNT),
+        "persistence": _storage_description(),
+        "durable_storage_ready": _paper_storage_is_durable(),
+        "automatic_global_paper_entries": _paper_storage_is_durable(),
+        "risk_policy": {
+            "risk_per_trade_percent": 0.5,
+            "max_total_open_risk_percent": 2.0,
+            "max_position_exposure_percent": 20.0,
+            "maximum_open_positions": 5,
+            "fee_percent_per_side": GLOBAL_PAPER_FEE_RATE * 100,
+            "exit_slippage_percent": GLOBAL_PAPER_EXIT_SLIPPAGE_RATE * 100,
+        },
+        "live_trading_enabled": False,
+    }
+
+
+@app.get("/paper/global/journal")
+def global_paper_journal():
+    return {
+        "mode": "paper",
+        "currency": "USD",
+        "trades": GLOBAL_PAPER_ACCOUNT["journal"],
+        "count": len(GLOBAL_PAPER_ACCOUNT["journal"]),
+        "live_trading_enabled": False,
+    }
+
 
 @app.get("/paper/account")
 def paper_account():
@@ -1896,6 +2194,8 @@ async def paper_dashboard():
         "usd_market_context": usd_context,
         "monitor": paper_monitor_status(),
         "account": account,
+        "global_paper_account": global_account_snapshot(GLOBAL_PAPER_ACCOUNT),
+        "global_paper_recent_trades": GLOBAL_PAPER_ACCOUNT["journal"][-10:],
         "closed_trade_count": len(closed_trades),
         "realized_pnl_toman": round(realized_pnl, 2),
         "recent_closed_trades": closed_trades[-10:],
@@ -2206,6 +2506,75 @@ async def _automatic_scan_cycle() -> None:
         else:
             PAPER_AUTO_SCAN_STATE["last_binance_scan_error"] = None
 
+        # Binance USD-M perpetuals allow both directions. This scanner is separate
+        # from Spot and uses a USD-denominated, persistent, 1x-only paper ledger.
+        global_entries = []
+        global_rejections: dict[str, int] = {}
+        try:
+            futures_report = await asyncio.wait_for(
+                scan_binance_futures_opportunities(limit=10), timeout=75.0
+            )
+            PAPER_AUTO_SCAN_STATE["last_futures_scan_at"] = datetime.now(timezone.utc).isoformat()
+            PAPER_AUTO_SCAN_STATE["last_futures_scan_summary"] = {
+                "available_market_count": futures_report.get("available_market_count"),
+                "observed_market_count": futures_report.get("observed_market_count"),
+                "orderbook_candidate_count": futures_report.get("orderbook_candidate_count"),
+                "technical_analysis_count": futures_report.get("technical_analysis_count"),
+                "buy_watch_count": futures_report.get("buy_watch_count"),
+                "sell_watch_count": futures_report.get("sell_watch_count"),
+                "request_error_count": futures_report.get("request_error_count"),
+                "results": futures_report.get("results", []),
+                "scanned_at": datetime.now(timezone.utc).isoformat(),
+            }
+            logger.warning(
+                "paper_binance_futures_scan_completed observed=%s candidates=%s technical=%s buy=%s sell=%s errors=%s",
+                futures_report.get("observed_market_count"), futures_report.get("orderbook_candidate_count"),
+                futures_report.get("technical_analysis_count"), futures_report.get("buy_watch_count"),
+                futures_report.get("sell_watch_count"), futures_report.get("request_error_count"),
+            )
+            for item in futures_report.get("results", []):
+                if item.get("classification") not in ("multi_timeframe_watch_long", "multi_timeframe_watch_short"):
+                    continue
+                if float(item.get("opportunity_score") or 0) < GLOBAL_PAPER_MIN_SCORE:
+                    global_rejections["score_below_minimum"] = global_rejections.get("score_below_minimum", 0) + 1
+                    continue
+                if float(item.get("estimated_total_cost_percent") or 999) > GLOBAL_PAPER_MAX_COST_PERCENT:
+                    global_rejections["estimated_cost_above_maximum"] = global_rejections.get("estimated_cost_above_maximum", 0) + 1
+                    continue
+                direction = item.get("trade_direction")
+                side = "LONG" if direction == "BUY" else "SHORT"
+                entry = float(item.get("best_ask") if side == "LONG" else item.get("best_bid") or 0)
+                atr = float((item.get("technical_analysis", {}).get("15m") or {}).get("atr14") or 0)
+                if entry <= 0 or atr <= 0:
+                    global_rejections["invalid_entry_or_atr"] = global_rejections.get("invalid_entry_or_atr", 0) + 1
+                    continue
+                stop, target = (
+                    (entry - 1.5 * atr, entry + 3.0 * atr)
+                    if side == "LONG" else (entry + 1.5 * atr, entry - 3.0 * atr)
+                )
+                result = _open_global_paper_trade(
+                    symbol=str(item["symbol"]), market="binance_usdm", side=side,
+                    entry=entry, stop=stop, target=target,
+                    score=float(item["opportunity_score"]), quote_currency="USDT",
+                )
+                if result.get("trade"):
+                    global_entries.append(result["trade"])
+                    await _send_telegram_alert(
+                        f"🌐 معامله آزمایشی جهانی باز شد: {item['symbol']} {side}\n"
+                        f"ورود: {entry:.8g} | حد ضرر: {stop:.8g} | حد سود: {target:.8g}\n"
+                        f"ارزش موقعیت: {result['trade']['notional_usd']:.2f} USD | ریسک: {result['trade']['planned_loss_usd']:.2f} USD\n"
+                        "اهرم ۱×؛ فقط آزمایشی و بدون سفارش واقعی."
+                    )
+                    break
+                reason = result.get("rejected_reason", "unknown")
+                global_rejections[reason] = global_rejections.get(reason, 0) + 1
+        except Exception as exc:
+            errors["Binance Futures"] = str(exc)[:300]
+            PAPER_AUTO_SCAN_STATE["last_futures_scan_error"] = str(exc)[:300]
+            logger.exception("paper_binance_futures_scan_failed")
+        else:
+            PAPER_AUTO_SCAN_STATE["last_futures_scan_error"] = None
+
         # Forex and metals use a separate 30-minute cadence to respect the free
         # provider's daily credit budget. Missing API credentials are reported,
         # not treated as a failed crypto/Nobitex cycle.
@@ -2245,6 +2614,62 @@ async def _automatic_scan_cycle() -> None:
             except Exception as exc:
                 errors["Forex"] = str(exc)[:300]
                 logger.exception("paper_forex_scan_failed")
+
+        # If Twelve Data is configured, allow USD-quoted FX/metals to use the same
+        # isolated global paper ledger. USD/JPY remains watch-only because its
+        # quote currency is JPY and no FX conversion is configured.
+        forex_summary_for_entries = PAPER_AUTO_SCAN_STATE.get("last_forex_scan_summary") or {}
+        if not global_entries and forex_summary_for_entries.get("enabled", True):
+            for item in forex_summary_for_entries.get("results", []):
+                if item.get("classification") not in ("multi_timeframe_watch_long", "multi_timeframe_watch_short"):
+                    continue
+                symbol = str(item.get("symbol") or "")
+                if symbol not in ("EUR/USD", "GBP/USD", "XAU/USD", "XAG/USD"):
+                    global_rejections["unsupported_fx_quote_currency"] = global_rejections.get("unsupported_fx_quote_currency", 0) + 1
+                    continue
+                if float(item.get("opportunity_score") or 0) < 65.0:
+                    continue
+                quote = item.get("quote") or {}
+                bid, ask = float(quote.get("bid") or 0), float(quote.get("ask") or 0)
+                if bid <= 0 or ask <= bid:
+                    global_rejections["fx_executable_bid_ask_unavailable"] = global_rejections.get("fx_executable_bid_ask_unavailable", 0) + 1
+                    continue
+                side = "LONG" if item.get("trade_direction") == "BUY" else "SHORT"
+                entry = ask if side == "LONG" else bid
+                atr = float((item.get("technical_analysis", {}).get("15m") or {}).get("atr14") or 0)
+                if atr <= 0:
+                    global_rejections["fx_atr_unavailable"] = global_rejections.get("fx_atr_unavailable", 0) + 1
+                    continue
+                stop, target = (
+                    (entry - 1.5 * atr, entry + 3.0 * atr)
+                    if side == "LONG" else (entry + 1.5 * atr, entry - 3.0 * atr)
+                )
+                result = _open_global_paper_trade(
+                    symbol=symbol, market="twelve_data_fx", side=side,
+                    entry=entry, stop=stop, target=target,
+                    score=float(item["opportunity_score"]), quote_currency="USD",
+                )
+                if result.get("trade"):
+                    global_entries.append(result["trade"])
+                    await _send_telegram_alert(
+                        f"🌐 معامله آزمایشی جهانی باز شد: {symbol} {side}\n"
+                        f"ورود: {entry:.8g} | حد ضرر: {stop:.8g} | حد سود: {target:.8g}\n"
+                        f"ارزش موقعیت: {result['trade']['notional_usd']:.2f} USD | ریسک: {result['trade']['planned_loss_usd']:.2f} USD\n"
+                        "اهرم ۱×؛ فقط آزمایشی و بدون سفارش واقعی."
+                    )
+                    break
+                reason = result.get("rejected_reason", "unknown")
+                global_rejections[reason] = global_rejections.get(reason, 0) + 1
+
+        PAPER_AUTO_SCAN_STATE["last_global_paper_entries"] = global_entries
+        PAPER_AUTO_SCAN_STATE["last_global_paper_entry_diagnostics"] = {
+            "opened_count": len(global_entries),
+            "rejected_by_reason": global_rejections,
+            "paper_account_currency": "USD",
+            "paper_ledger_persistent": _paper_storage_is_durable(),
+            "leverage": 1,
+            "live_trading_enabled": False,
+        }
 
         irt_report = reports.get("IRT")
         usdt_report = reports.get("USDT")
@@ -2407,7 +2832,9 @@ async def _automatic_scan_cycle() -> None:
             "usd_market_context": usd_context,
             "usdt_market_context": usdt_context,
             "scan_errors_by_quote": errors,
-            "note": "هر دو بازار IRT و USDT پایش می‌شوند؛ ورود خودکار آزمایشی فعلاً فقط برای جفت‌های IRT مجاز است.",
+            "binance_futures": PAPER_AUTO_SCAN_STATE.get("last_futures_scan_summary"),
+            "global_paper_entries": PAPER_AUTO_SCAN_STATE.get("last_global_paper_entry_diagnostics"),
+            "note": "بازارهای IRT و USDT نوبیتکس، قراردادهای دائمی Binance و فارکس/فلزات در صورت تنظیم کلید داده پایش می‌شوند؛ دفتر جهانی مستقل و دلاری است و فقط معاملات آزمایشی ۱× ثبت می‌کند.",
         }
         scan_number = PAPER_AUTO_SCAN_STATE["scan_count"]
         logger.warning(
@@ -2454,6 +2881,9 @@ def paper_automation_status():
         "worker_running": PAPER_AUTO_SCAN_TASK is not None and not PAPER_AUTO_SCAN_TASK.done(),
         "mode": "paper",
         "automatic_market_scanning": True,
+        "global_markets_scanned": ["Binance USD-M perpetual futures", "Twelve Data FX/metals when configured"],
+        "global_paper_ledger_currency": "USD",
+        "global_paper_ledger_persistent": _paper_storage_is_durable(),
         "automatic_paper_entries": _paper_storage_is_durable(),
         "paper_entry_block_reason": None if _paper_storage_is_durable() else "durable_postgresql_storage_required",
         "entry_policy": {
