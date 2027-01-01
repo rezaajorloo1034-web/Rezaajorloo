@@ -33,7 +33,7 @@ def test_parse_closed_klines_excludes_open_candle_and_converts_milliseconds():
         [300000, "10", "12", "9", "11", "100", 599999],
         [600000, "11", "13", "10", "12", "110", 899999],
     ]
-    candles = parse_closed_klines(rows, 300, now_ms=900000)
+    candles = parse_closed_klines(rows, 300, now_ms=800000)
     assert len(candles) == 1
     assert candles[0]["time"] == 300
     assert candles[0]["close"] == 11.0
