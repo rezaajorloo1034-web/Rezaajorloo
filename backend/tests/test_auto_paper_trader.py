@@ -466,6 +466,7 @@ def test_fresh_nobitex_usdt_entry_rechecks_executable_ask(monkeypatch):
         "best_bid": 99.9,
         "best_ask": 100.0,
         "spread_percent": 0.1,
+        "min_side_notional_top10": 5_000.0,
     })
     item = {
         "symbol": "BTCUSDT",
