@@ -1,0 +1,31 @@
+name: Keep Render paper scanner awake
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+  push:
+    branches:
+      - crypto-paper-trading-foundation
+    paths:
+      - ".github/workflows/render-keepalive.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: render-paper-scanner-keepalive
+  cancel-in-progress: true
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Wake and verify Render health endpoint
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error \
+            --connect-timeout 15 --max-time 45 \
+            --retry 2 --retry-delay 10 \
+            https://rezaajorloo.onrender.com/health
