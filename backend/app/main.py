@@ -2124,6 +2124,7 @@ PAPER_AUTO_SCAN_STATE = {
     "last_global_paper_entry_diagnostics": None,
 }
 PAPER_AUTO_SCAN_TASK = None
+PAPER_FOREX_SCAN_TASK = None
 PAPER_AUTO_SCAN_LOCK = asyncio.Lock()
 
 # Operational health checks and one daily Telegram summary (when configured).
@@ -2318,7 +2319,7 @@ async def _paper_monitor_loop():
 
 @app.on_event("startup")
 async def start_paper_monitor():
-    global PAPER_MONITOR_TASK, PAPER_AUTO_SCAN_TASK
+    global PAPER_MONITOR_TASK, PAPER_AUTO_SCAN_TASK, PAPER_FOREX_SCAN_TASK
     logger.warning("paper_background_startup_begin")
     _initialize_paper_storage()
     _initialize_global_paper_storage()
@@ -2330,6 +2331,8 @@ async def start_paper_monitor():
         PAPER_MONITOR_TASK = asyncio.create_task(_paper_monitor_loop())
     if PAPER_AUTO_SCAN_TASK is None or PAPER_AUTO_SCAN_TASK.done():
         PAPER_AUTO_SCAN_TASK = asyncio.create_task(_paper_auto_scan_loop())
+    if PAPER_FOREX_SCAN_TASK is None or PAPER_FOREX_SCAN_TASK.done():
+        PAPER_FOREX_SCAN_TASK = asyncio.create_task(_paper_forex_scan_loop())
     logger.warning(
         "paper_background_tasks_created scan_task_present=%s scan_task_done=%s monitor_task_present=%s",
         PAPER_AUTO_SCAN_TASK is not None,
@@ -2344,7 +2347,7 @@ async def start_paper_monitor():
 @app.on_event("shutdown")
 async def stop_paper_monitor():
     global PAPER_MONITOR_TASK, PAPER_AUTO_SCAN_TASK
-    for task_name in ("PAPER_MONITOR_TASK", "PAPER_AUTO_SCAN_TASK", "PAPER_HEALTH_TASK"):
+    for task_name in ("PAPER_MONITOR_TASK", "PAPER_AUTO_SCAN_TASK", "PAPER_FOREX_SCAN_TASK", "PAPER_HEALTH_TASK"):
         task = globals().get(task_name)
         if task is not None:
             task.cancel()
@@ -2889,45 +2892,8 @@ async def _automatic_scan_cycle() -> None:
         else:
             PAPER_AUTO_SCAN_STATE["last_futures_scan_error"] = None
 
-        # Forex and metals use a separate 30-minute cadence to respect the free
-        # provider's daily credit budget. Missing API credentials are reported,
-        # not treated as a failed crypto/Nobitex cycle.
-        forex_due = True
-        last_forex_raw = PAPER_AUTO_SCAN_STATE.get("last_forex_scan_at")
-        if last_forex_raw:
-            try:
-                last_forex_at = datetime.fromisoformat(str(last_forex_raw).replace("Z", "+00:00"))
-                if last_forex_at.tzinfo is None:
-                    last_forex_at = last_forex_at.replace(tzinfo=timezone.utc)
-                forex_due = (datetime.now(timezone.utc) - last_forex_at.astimezone(timezone.utc)).total_seconds() >= 1800
-            except (TypeError, ValueError, OverflowError):
-                forex_due = True
-        if forex_due:
-            PAPER_AUTO_SCAN_STATE["last_forex_scan_at"] = datetime.now(timezone.utc).isoformat()
-            try:
-                forex_report = await scan_forex_opportunities()
-                PAPER_AUTO_SCAN_STATE["last_forex_scan_summary"] = {
-                    "provider": forex_report.get("provider"),
-                    "enabled": forex_report.get("enabled", True),
-                    "reason": forex_report.get("reason"),
-                    "symbols_scanned": forex_report.get("symbols_scanned", 0),
-                    "buy_watch_count": forex_report.get("buy_watch_count", 0),
-                    "sell_watch_count": forex_report.get("sell_watch_count", 0),
-                    "results": forex_report.get("results", []),
-                    "scanned_at": datetime.now(timezone.utc).isoformat(),
-                    "paper_auto_entry_enabled": False,
-                    "live_trading_enabled": False,
-                }
-                logger.warning(
-                    "paper_forex_scan_completed enabled=%s symbols=%s buy=%s sell=%s",
-                    forex_report.get("enabled", True),
-                    forex_report.get("symbols_scanned", 0),
-                    forex_report.get("buy_watch_count", 0),
-                    forex_report.get("sell_watch_count", 0),
-                )
-            except Exception as exc:
-                errors["Forex"] = str(exc)[:300]
-                logger.exception("paper_forex_scan_failed")
+        # FX/metals scanning runs in its own background task. The main crypto
+        # cycle only consumes the latest completed FX snapshot below.
 
         # If Twelve Data is configured, allow USD-quoted FX/metals to use the same
         # isolated global paper ledger. USD/JPY remains watch-only because its
@@ -3167,6 +3133,46 @@ async def _automatic_scan_cycle() -> None:
                 entry_diagnostics,
                 errors,
             )
+
+
+async def _paper_forex_scan_loop():
+    """Scan FX/metals independently so a slow provider cannot stall crypto markets."""
+    logger.warning("paper_forex_scan_worker_loop_started interval_seconds=1800")
+    while True:
+        try:
+            # Bound the complete provider round-trip. A timeout is isolated to
+            # this worker and never blocks the crypto/Nobitex scan loop.
+            forex_report = await asyncio.wait_for(scan_forex_opportunities(), timeout=540.0)
+            PAPER_AUTO_SCAN_STATE["last_forex_scan_summary"] = {
+                "provider": forex_report.get("provider"),
+                "enabled": forex_report.get("enabled", True),
+                "reason": forex_report.get("reason"),
+                "symbols_scanned": forex_report.get("symbols_scanned", 0),
+                "buy_watch_count": forex_report.get("buy_watch_count", 0),
+                "sell_watch_count": forex_report.get("sell_watch_count", 0),
+                "results": forex_report.get("results", []),
+                "scanned_at": datetime.now(timezone.utc).isoformat(),
+                "paper_auto_entry_enabled": False,
+                "live_trading_enabled": False,
+            }
+            PAPER_AUTO_SCAN_STATE["last_forex_scan_at"] = datetime.now(timezone.utc).isoformat()
+            PAPER_AUTO_SCAN_STATE["last_forex_scan_error"] = None
+            logger.warning(
+                "paper_forex_scan_completed enabled=%s symbols=%s buy=%s sell=%s",
+                forex_report.get("enabled", True),
+                forex_report.get("symbols_scanned", 0),
+                forex_report.get("buy_watch_count", 0),
+                forex_report.get("sell_watch_count", 0),
+            )
+            await asyncio.sleep(1800)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            error_text = f"{type(exc).__name__}: {exc}"[:300]
+            PAPER_AUTO_SCAN_STATE["last_forex_scan_error"] = error_text
+            logger.exception("paper_forex_scan_worker_failed error=%s", error_text)
+            # Retry later without touching the main market scanner.
+            await asyncio.sleep(300)
 
 
 async def _paper_auto_scan_loop():
