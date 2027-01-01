@@ -37,6 +37,19 @@ def test_get_orderbook_normalizes_buy_and_sell_levels(monkeypatch):
     assert book["verification"].startswith("provisional")
 
 
+def test_get_orderbook_sorts_full_depth_before_truncation(monkeypatch):
+    async def fake_get(path):
+        return {"status": 0, "data": {
+            "buys": [{"price": str(p), "amount": "1"} for p in range(100, 125)],
+            "sells": [{"price": str(p), "amount": "1"} for p in range(130, 105, -1)],
+        }}
+    monkeypatch.setattr(ramzinex, "_get", fake_get)
+    book = asyncio.run(ramzinex.get_orderbook(42))
+    assert book["bids"][0]["price"] == 124.0
+    assert book["asks"][0]["price"] == 106.0
+    assert len(book["bids"]) == len(book["asks"]) == 20
+
+
 def test_get_orderbook_rejects_non_positive_pair_id():
     try:
         asyncio.run(ramzinex.get_orderbook(0))
