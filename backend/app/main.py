@@ -1773,6 +1773,20 @@ async def _automatic_scan_cycle() -> None:
         if error_text and error_text != previous_error:
             await _send_telegram_alert(f"⚠️ خطای پایش همراه‌تریدر:\\n{error_text}")
         PAPER_AUTO_SCAN_STATE["last_auto_opened_trades"] = opened
+        top_candidate_results = []
+        for quote in ("IRT", "USDT"):
+            quote_items = [
+                item for item in all_results if item.get("market_quote") == quote
+            ]
+            quote_items.sort(
+                key=lambda item: (
+                    item.get("opportunity_score") is not None,
+                    float(item.get("opportunity_score") or -1),
+                ),
+                reverse=True,
+            )
+            top_candidate_results.extend(quote_items[:10])
+
         PAPER_AUTO_SCAN_STATE["last_top_candidates"] = [
             {
                 "symbol": item.get("symbol"),
@@ -1792,7 +1806,7 @@ async def _automatic_scan_cycle() -> None:
                 "usd_market_trend": (usd_context or {}).get("trend", "unknown"),
                 "usdt_market_trend_24h": (usdt_context or {}).get("trend_24h", "unknown"),
             }
-            for item in all_results[:20]
+            for item in top_candidate_results
         ]
         PAPER_AUTO_SCAN_STATE["last_scan_summary"] = {
             "markets_scanned_by_quote": quote_summaries,
