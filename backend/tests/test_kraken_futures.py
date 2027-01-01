@@ -4,6 +4,7 @@ from app.exchanges.kraken_futures import (
     parse_closed_candles,
     parse_mark_price,
     parse_orderbook,
+    parse_ticker,
 )
 
 
@@ -70,3 +71,23 @@ def test_inverse_perpetual_is_kept_and_identified_separately():
     })
     assert book["contract_type"] == "inverse"
     assert book["contract_size"] == 1.0
+
+
+def test_parse_ticker_returns_matching_best_bid_ask_and_mark():
+    parsed = parse_ticker({
+        "result": "success",
+        "ticker": {"symbol": "PF_XBTUSD", "bid": "40178", "ask": "40186", "markPrice": "40182"},
+    }, "PF_XBTUSD")
+    assert parsed == {"bid": 40178.0, "ask": 40186.0, "mark": 40182.0}
+
+
+def test_parse_ticker_rejects_wrong_symbol_and_invalid_spread():
+    for payload, symbol in (
+        ({"ticker": {"symbol": "PF_ETHUSD", "bid": 1, "ask": 2, "markPrice": 1.5}}, "PF_XBTUSD"),
+        ({"ticker": {"symbol": "PF_XBTUSD", "bid": 2, "ask": 1, "markPrice": 1.5}}, "PF_XBTUSD"),
+    ):
+        try:
+            parse_ticker(payload, symbol)
+        except KrakenFuturesError:
+            continue
+        raise AssertionError("Expected invalid ticker snapshot to be rejected")
