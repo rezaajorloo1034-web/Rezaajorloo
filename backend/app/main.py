@@ -3,6 +3,7 @@ import os
 import math
 import logging
 import threading
+import time
 import hmac
 import httpx
 from datetime import datetime, timezone
@@ -1760,13 +1761,17 @@ async def _auto_open_paper_candidate_async(item: dict[str, Any]) -> dict[str, An
 async def _automatic_scan_cycle() -> None:
     """Scan both IRT and USDT markets; only IRT-denominated candidates may auto-enter paper positions."""
     async with PAPER_AUTO_SCAN_LOCK:
+        cycle_started = time.monotonic()
         PAPER_AUTO_SCAN_STATE["last_started_at"] = datetime.now(timezone.utc).isoformat()
+        logger.info("paper_scan_cycle_started quotes=IRT,USDT interval_seconds=%s", PAPER_AUTO_SCAN_INTERVAL_SECONDS)
         reports: dict[str, dict[str, Any]] = {}
         errors: dict[str, str] = {}
 
         # Keep each quote isolated: a temporary failure in one market must not hide
         # opportunities or diagnostics from the other market.
         for quote in ("IRT", "USDT"):
+            quote_started = time.monotonic()
+            logger.info("paper_scan_market_started quote=%s", quote)
             try:
                 reports[quote] = await scan_nobitex_opportunities(
                     quote=quote,
@@ -1779,8 +1784,19 @@ async def _automatic_scan_cycle() -> None:
                     slippage_buffer_percent=PAPER_SLIPPAGE_BUFFER_PERCENT_ROUND_TRIP,
                     view="full",
                 )
+                report = reports[quote]
+                logger.info(
+                    "paper_scan_market_completed quote=%s elapsed_seconds=%.1f observed=%s orderbook_candidates=%s technical=%s confirmed=%s",
+                    quote,
+                    time.monotonic() - quote_started,
+                    report.get("observed_market_count"),
+                    report.get("orderbook_candidate_count"),
+                    report.get("technical_analysis_count"),
+                    report.get("confirmed_multi_timeframe_watch_count"),
+                )
             except Exception as exc:
                 errors[quote] = str(exc)[:300]
+                logger.exception("paper_scan_market_failed quote=%s elapsed_seconds=%.1f", quote, time.monotonic() - quote_started)
 
         irt_report = reports.get("IRT")
         usdt_report = reports.get("USDT")
@@ -1931,6 +1947,14 @@ async def _automatic_scan_cycle() -> None:
             "note": "هر دو بازار IRT و USDT پایش می‌شوند؛ ورود خودکار آزمایشی فعلاً فقط برای جفت‌های IRT مجاز است.",
         }
         scan_number = PAPER_AUTO_SCAN_STATE["scan_count"]
+        logger.info(
+            "paper_scan_cycle_completed scan=%s elapsed_seconds=%.1f opened=%s candidates=%s errors=%s",
+            scan_number,
+            time.monotonic() - cycle_started,
+            len(opened),
+            entry_diagnostics["candidate_count"],
+            errors,
+        )
         if scan_number == 1 or scan_number % 5 == 0 or opened or errors:
             logger.info(
                 "paper_scan_diagnostics scan=%s markets=%s entries=%s errors=%s",
