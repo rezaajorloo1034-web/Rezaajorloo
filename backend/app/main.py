@@ -1101,6 +1101,7 @@ PAPER_AUTO_SCAN_STATE = {
     "last_top_candidates": [],
     "last_auto_opened_trades": [],
     "last_usd_market_context": None,
+    "last_usdt_market_context": None,
 }
 PAPER_AUTO_SCAN_TASK = None
 PAPER_AUTO_SCAN_LOCK = asyncio.Lock()
@@ -1536,6 +1537,8 @@ async def _automatic_scan_cycle() -> None:
             )
             usd_context = await get_usd_market_context()
             PAPER_AUTO_SCAN_STATE["last_usd_market_context"] = usd_context
+            usdt_context = report.get("usdt_market_context")
+            PAPER_AUTO_SCAN_STATE["last_usdt_market_context"] = usdt_context
             opened = []
             # One new paper entry maximum per cycle; remaining candidates are re-evaluated next cycle.
             for item in report.get("results", []):
@@ -1562,6 +1565,10 @@ async def _automatic_scan_cycle() -> None:
             PAPER_AUTO_SCAN_STATE["last_top_candidates"] = [
                 {
                     "symbol": item.get("symbol"),
+                    "price_change_24h_toman": item.get("price_change_24h_toman"),
+                    "price_change_24h_percent": item.get("price_change_24h_percent"),
+                    "trend_24h": item.get("trend_24h"),
+                    "market_momentum_24h_status": item.get("market_momentum_24h_status"),
                     "classification": item.get("classification"),
                     "opportunity_score": item.get("opportunity_score"),
                     "spread_percent": item.get("spread_percent"),
@@ -1571,6 +1578,7 @@ async def _automatic_scan_cycle() -> None:
                     "timeframe_alignment_status": item.get("timeframe_alignment_status"),
                     "entry_price_alignment_status": item.get("entry_price_alignment_status"),
                     "usd_market_trend": (PAPER_AUTO_SCAN_STATE.get("last_usd_market_context") or {}).get("trend", "unknown"),
+                    "usdt_market_trend_24h": (PAPER_AUTO_SCAN_STATE.get("last_usdt_market_context") or {}).get("trend_24h", "unknown"),
                 }
                 for item in report.get("results", [])[:10]
             ]
@@ -1583,6 +1591,7 @@ async def _automatic_scan_cycle() -> None:
                 "technical_classification_counts": report.get("technical_classification_counts"),
                 "auto_opened_count": len(opened),
                 "usd_market_context": usd_context,
+                "usdt_market_context": usdt_context,
             }
         except Exception as exc:
             error_text = str(exc)[:300]
