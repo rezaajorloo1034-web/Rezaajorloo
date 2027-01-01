@@ -1063,10 +1063,21 @@ def _close_paper_position_locked(trade_id: str, exit_price: float, exit_reason: 
         "exit_reason": exit_reason,
         "status": "closed",
     }
+    previous_cash = PAPER_ACCOUNT["cash_toman"]
     PAPER_ACCOUNT["cash_toman"] += proceeds - exit_fee - slippage_cost
     del PAPER_ACCOUNT["positions"][trade_id]
     PAPER_ACCOUNT["journal"].append(closed)
-    _persist_paper_account()
+    try:
+        _persist_paper_account()
+    except Exception as exc:
+        # Restore the exact pre-close state if the durable write fails.
+        PAPER_ACCOUNT["cash_toman"] = previous_cash
+        PAPER_ACCOUNT["positions"][trade_id] = trade
+        PAPER_ACCOUNT["journal"].remove(closed)
+        raise HTTPException(
+            status_code=503,
+            detail="ذخیره بستن معامله در PostgreSQL ناموفق بود؛ معامله در حساب آزمایشی باز باقی ماند.",
+        ) from exc
     return closed
 
 
@@ -1341,9 +1352,21 @@ def _paper_open_locked(request: PaperOpenRequest):
         "opened_at": datetime.now(timezone.utc).isoformat(),
         "status": "open",
     }
+    previous_cash = PAPER_ACCOUNT["cash_toman"]
+    previous_next_trade_id = PAPER_ACCOUNT["next_trade_id"] - 1
     PAPER_ACCOUNT["cash_toman"] -= position_value + entry_fee
     PAPER_ACCOUNT["positions"][trade_id] = trade
-    _persist_paper_account()
+    try:
+        _persist_paper_account()
+    except Exception as exc:
+        # A failed database commit must not leave a phantom in-memory trade.
+        PAPER_ACCOUNT["cash_toman"] = previous_cash
+        PAPER_ACCOUNT["positions"].pop(trade_id, None)
+        PAPER_ACCOUNT["next_trade_id"] = previous_next_trade_id
+        raise HTTPException(
+            status_code=503,
+            detail="ذخیره معامله در PostgreSQL ناموفق بود؛ تغییرات حساب آزمایشی اعمال نشد.",
+        ) from exc
     return {
         "opened": True,
         "trade": trade,
