@@ -289,6 +289,38 @@ def analyze_candles(
         score = min(score, 50)
 
     setup = "watch_long" if bullish_trend and rsi14 is not None and 50 <= rsi14 <= 70 and score >= 60 else "no_setup"
+    bearish_trend = last_close < ema20 < ema50
+    bearish_score = 0
+    bearish_reasons = []
+    if bearish_trend:
+        bearish_score += 40
+        bearish_reasons.append("قیمت زیر EMA20 و EMA20 زیر EMA50 است؛ ساختار روند نزولی است.")
+    if rsi14 is not None and 30 <= rsi14 <= 50:
+        bearish_score += 20
+        bearish_reasons.append("RSI در محدوده مومنتوم نزولی، بدون اشباع فروش شدید است.")
+    if volume_ratio is not None and volume_ratio >= 1.2:
+        bearish_score += 20
+        bearish_reasons.append("حجم کندل آخر از میانگین ۲۰ کندل قبلی بیشتر است.")
+    if change_pct < 0:
+        bearish_score += 10
+        bearish_reasons.append("آخرین کندل نسبت به کندل قبل منفی بسته شده است.")
+    if rsi14 is not None and rsi14 < 25:
+        bearish_score = min(bearish_score, 50)
+        bearish_reasons.append("RSI بسیار پایین است؛ خطر ورود دیرهنگام به فروش وجود دارد.")
+    bearish_setup = (
+        "watch_short"
+        if bearish_trend and rsi14 is not None and 30 <= rsi14 <= 50 and bearish_score >= 60
+        else "no_setup"
+    )
+    short_stop = last_close + (1.5 * atr14) if atr14 is not None else None
+    short_target = entry_price - (3.0 * atr14) if atr14 is not None else None
+    valid_short_price_order = (
+        short_target is not None and short_stop is not None
+        and isfinite(short_target) and isfinite(short_stop)
+        and 0 < short_target < entry_price < short_stop
+    )
+    if not valid_short_price_order:
+        bearish_setup = "no_setup"
     try:
         entry_price = float(entry_price_override) if entry_price_override is not None else last_close
     except (TypeError, ValueError, OverflowError):
@@ -413,6 +445,11 @@ def analyze_candles(
         "volume_diagnostics": volume_diagnostics,
         "technical_score": score,
         "setup": setup,
+        "bearish_setup": bearish_setup,
+        "bearish_technical_score": bearish_score,
+        "bearish_reasons": bearish_reasons,
+        "suggested_short_stop_reference": round(short_stop, 8) if bearish_setup == "watch_short" and short_stop is not None else None,
+        "suggested_short_target_reference": round(short_target, 8) if bearish_setup == "watch_short" and short_target is not None else None,
         "entry_reference": round(entry_price, 8) if setup == "watch_long" else None,
         "entry_reference_source": "best_ask" if setup == "watch_long" and entry_price_override is not None else ("last_closed_candle" if setup == "watch_long" else None),
         "suggested_stop_reference": round(stop, 8) if setup == "watch_long" and stop is not None else None,
