@@ -2127,6 +2127,46 @@ async def _automatic_scan_cycle() -> None:
         else:
             PAPER_AUTO_SCAN_STATE["last_binance_scan_error"] = None
 
+        # Forex data has a separate 20-minute cadence to respect the free
+        # provider's daily credit budget. Missing API credentials are reported,
+        # not treated as a failed crypto/Nobitex cycle.
+        forex_due = True
+        last_forex_raw = PAPER_AUTO_SCAN_STATE.get("last_forex_scan_at")
+        if last_forex_raw:
+            try:
+                last_forex_at = datetime.fromisoformat(str(last_forex_raw).replace("Z", "+00:00"))
+                if last_forex_at.tzinfo is None:
+                    last_forex_at = last_forex_at.replace(tzinfo=timezone.utc)
+                forex_due = (datetime.now(timezone.utc) - last_forex_at.astimezone(timezone.utc)).total_seconds() >= 1200
+            except (TypeError, ValueError, OverflowError):
+                forex_due = True
+        if forex_due:
+            PAPER_AUTO_SCAN_STATE["last_forex_scan_at"] = datetime.now(timezone.utc).isoformat()
+            try:
+                forex_report = await scan_forex_opportunities()
+                PAPER_AUTO_SCAN_STATE["last_forex_scan_summary"] = {
+                    "provider": forex_report.get("provider"),
+                    "enabled": forex_report.get("enabled", True),
+                    "reason": forex_report.get("reason"),
+                    "symbols_scanned": forex_report.get("symbols_scanned", 0),
+                    "buy_watch_count": forex_report.get("buy_watch_count", 0),
+                    "sell_watch_count": forex_report.get("sell_watch_count", 0),
+                    "results": forex_report.get("results", []),
+                    "scanned_at": datetime.now(timezone.utc).isoformat(),
+                    "paper_auto_entry_enabled": False,
+                    "live_trading_enabled": False,
+                }
+                logger.warning(
+                    "paper_forex_scan_completed enabled=%s symbols=%s buy=%s sell=%s",
+                    forex_report.get("enabled", True),
+                    forex_report.get("symbols_scanned", 0),
+                    forex_report.get("buy_watch_count", 0),
+                    forex_report.get("sell_watch_count", 0),
+                )
+            except Exception as exc:
+                errors["Forex"] = str(exc)[:300]
+                logger.exception("paper_forex_scan_failed")
+
         irt_report = reports.get("IRT")
         usdt_report = reports.get("USDT")
         usd_context = None
@@ -2200,6 +2240,21 @@ async def _automatic_scan_cycle() -> None:
                     "market_quote": quote,
                     "automatic_paper_entry_enabled_for_quote": quote == "IRT",
                 })
+        forex_summary = PAPER_AUTO_SCAN_STATE.get("last_forex_scan_summary") or {}
+        for item in forex_summary.get("results", []):
+            all_results.append({
+                **item,
+                "market_quote": "FX",
+                "automatic_paper_entry_enabled_for_quote": False,
+            })
+        binance_summary = PAPER_AUTO_SCAN_STATE.get("last_binance_scan_summary") or {}
+        for item in binance_summary.get("results", []):
+            all_results.append({
+                **item,
+                "market_quote": "USDT",
+                "market_provider": "binance",
+                "automatic_paper_entry_enabled_for_quote": False,
+            })
 
         def _sum_report_field(field: str) -> int:
             return sum(int(report.get(field) or 0) for report in reports.values())
