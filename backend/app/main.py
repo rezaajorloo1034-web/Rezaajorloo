@@ -2923,21 +2923,44 @@ async def _automatic_scan_cycle() -> None:
                 "scanned_at": datetime.now(timezone.utc).isoformat(),
             }
             futures_classification_counts: dict[str, int] = {}
+            futures_pressure_counts: dict[str, int] = {}
+            futures_technical_status_counts: dict[str, int] = {}
+            futures_alignment_counts: dict[str, int] = {}
             for scanned_item in futures_report.get("results", []):
                 classification = str(scanned_item.get("classification") or "unclassified")
+                pressure = str(scanned_item.get("orderbook_pressure") or "missing")
+                technical = scanned_item.get("technical_analysis") or {}
+                five_status = str((technical.get("5m") or {}).get("status") or "missing")
+                fifteen_status = str((technical.get("15m") or {}).get("status") or "missing")
+                alignment = str(scanned_item.get("timeframe_alignment_status") or "missing")
                 futures_classification_counts[classification] = futures_classification_counts.get(classification, 0) + 1
+                futures_pressure_counts[pressure] = futures_pressure_counts.get(pressure, 0) + 1
+                status_pair = f"5m_{five_status}/15m_{fifteen_status}"
+                futures_technical_status_counts[status_pair] = futures_technical_status_counts.get(status_pair, 0) + 1
+                futures_alignment_counts[alignment] = futures_alignment_counts.get(alignment, 0) + 1
             logger.warning(
-                "paper_global_futures_scan_completed provider=%s observed=%s candidates=%s technical=%s buy=%s sell=%s errors=%s classifications=%s",
+                "paper_global_futures_scan_completed provider=%s observed=%s candidates=%s technical=%s buy=%s sell=%s errors=%s classifications=%s pressure=%s technical_status=%s alignment=%s",
                 futures_provider, futures_report.get("observed_market_count"), futures_report.get("orderbook_candidate_count"),
                 futures_report.get("technical_analysis_count"), futures_report.get("buy_watch_count"),
                 futures_report.get("sell_watch_count"), futures_report.get("request_error_count"),
-                futures_classification_counts,
+                futures_classification_counts, futures_pressure_counts,
+                futures_technical_status_counts, futures_alignment_counts,
             )
             for item in futures_report.get("results", []):
                 classification = str(item.get("classification") or "unclassified")
                 if classification not in ("multi_timeframe_watch_long", "multi_timeframe_watch_short"):
                     reason = f"{futures_provider}_classification_{classification}"
                     global_rejections[reason] = global_rejections.get(reason, 0) + 1
+                    if classification == "confirmation_pending_watch_only":
+                        direction = item.get("trade_direction")
+                        expected_pressure = "buy_side" if direction == "BUY" else "sell_side" if direction == "SELL" else None
+                        history = item.get("pressure_persistence") or {}
+                        if expected_pressure and item.get("orderbook_pressure") != expected_pressure:
+                            detail = "orderbook_pressure_direction_mismatch"
+                            global_rejections[detail] = global_rejections.get(detail, 0) + 1
+                        elif expected_pressure and not history.get("persistent_pressure", False):
+                            detail = "orderbook_pressure_not_persistent"
+                            global_rejections[detail] = global_rejections.get(detail, 0) + 1
                     continue
                 if float(item.get("opportunity_score") or 0) < GLOBAL_PAPER_MIN_SCORE:
                     global_rejections["score_below_minimum"] = global_rejections.get("score_below_minimum", 0) + 1
@@ -2974,6 +2997,7 @@ async def _automatic_scan_cycle() -> None:
                     break
                 reason = result.get("rejected_reason", "unknown")
                 global_rejections[reason] = global_rejections.get(reason, 0) + 1
+            logger.warning("paper_global_futures_rejection_details provider=%s details=%s", futures_provider, global_rejections)
         except Exception as exc:
             errors["Global Futures"] = str(exc)[:300]
             PAPER_AUTO_SCAN_STATE["last_futures_scan_error"] = str(exc)[:300]
