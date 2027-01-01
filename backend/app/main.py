@@ -22,6 +22,7 @@ from .exchanges.nobitex import get_orderbook as get_nobitex_orderbook, get_all_o
 from .exchanges.ramzinex import get_pairs as get_ramzinex_pairs, get_orderbook as get_ramzinex_orderbook, ExchangeDataError as RamzinexDataError
 from .diagnostics import router as diagnostics_router
 from .macro import get_usd_market_context
+from .exchanges.binance import get_spot_universe as get_binance_spot_universe, get_orderbook as get_binance_orderbook, get_klines as get_binance_klines, ExchangeDataError as BinanceDataError
 
 logger = logging.getLogger("hamrah_trader.paper")
 logger.setLevel(logging.INFO)  # Ensure application scan diagnostics are emitted under Uvicorn.
@@ -994,6 +995,148 @@ async def scan_nobitex_opportunities(
     return response
 
 
+@app.get("/scan/binance/opportunities")
+async def scan_binance_opportunities(
+    limit: int = Query(20, ge=5, le=40, description="تعداد بازارهای برتر USDT برای غربال؛ فقط داده عمومی"),
+):
+    """Read-only Binance Spot scanner. Results are watch-only; no paper or live orders."""
+    try:
+        symbols = await get_binance_spot_universe(limit=min(limit * 2, 40))
+    except BinanceDataError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    semaphore = asyncio.Semaphore(5)
+    async def inspect_book(symbol: str):
+        async with semaphore:
+            book = await get_binance_orderbook(symbol)
+        analysis = analyze_orderbook(book)
+        if analysis.get("status") != "observed":
+            return None
+        spread = float(analysis.get("spread_percent") or 0.0)
+        analysis["estimated_total_cost_percent"] = round(
+            spread + 0.20 + 0.10, 8
+        )
+        analysis["quote_currency"] = "USDT"
+        return analysis
+
+    book_results = await asyncio.gather(
+        *(inspect_book(symbol) for symbol in symbols),
+        return_exceptions=True,
+    )
+    observed = [item for item in book_results if isinstance(item, dict)]
+    errors = sum(1 for item in book_results if isinstance(item, Exception))
+    candidates = [
+        item for item in observed
+        if float(item.get("spread_percent") or 999) <= 0.75
+    ]
+    candidates.sort(key=lambda item: (
+        item.get("orderbook_pressure") != "buy_side",
+        item.get("estimated_total_cost_percent", 999),
+        -float(item.get("min_side_notional_top10") or 0),
+    ))
+    shortlist = candidates[:min(limit, 20)]
+    technical_targets = shortlist[:min(10, len(shortlist))]
+
+    async def inspect_technical(item: dict[str, Any]):
+        symbol = str(item["symbol"])
+        async with semaphore:
+            histories = await asyncio.gather(
+                get_binance_klines(symbol, "5m", 100),
+                get_binance_klines(symbol, "15m", 100),
+                return_exceptions=True,
+            )
+        analyses = {}
+        for label, history, interval in (
+            ("5m", histories[0], 300),
+            ("15m", histories[1], 900),
+        ):
+            if isinstance(history, Exception):
+                analyses[label] = {
+                    "status": "unavailable",
+                    "trade_signal": None,
+                    "message": str(history)[:180],
+                }
+            elif len(history) < 55:
+                analyses[label] = {
+                    "status": "insufficient_data",
+                    "trade_signal": None,
+                    "candle_count": len(history),
+                    "message": "کمتر از ۵۵ کندل بسته‌شده معتبر دریافت شد.",
+                }
+            else:
+                try:
+                    analyses[label] = analyze_candles(
+                        history, expected_interval_seconds=interval
+                    )
+                except Exception as exc:
+                    analyses[label] = {
+                        "status": "invalid_data",
+                        "trade_signal": None,
+                        "message": str(exc)[:180],
+                    }
+        item["technical_analysis"] = analyses
+        five, fifteen = analyses["5m"], analyses["15m"]
+        if five.get("status") == "analyzed" and fifteen.get("status") == "analyzed":
+            score, classification, label = score_opportunity(
+                five, fifteen, item.get("orderbook_pressure"),
+                float(item.get("estimated_total_cost_percent") or 0.0),
+                False,
+            )
+        else:
+            score, classification, label = (
+                None, "technical_data_unavailable",
+                "داده یکی از تایم‌فریم‌های بسته‌شده برای تأیید معتبر کافی نیست.",
+            )
+        item["opportunity_score"] = score
+        item["classification"] = classification
+        item["classification_label"] = label
+        item["trade_signal"] = None
+        item["automatic_paper_entry_enabled"] = False
+        return item
+
+    if technical_targets:
+        await asyncio.gather(*(inspect_technical(item) for item in technical_targets))
+    for item in shortlist:
+        if "technical_analysis" not in item:
+            item["technical_analysis"] = None
+            item["opportunity_score"] = None
+            item["classification"] = "orderbook_watch_only"
+            item["classification_label"] = "فقط غربال دفتر سفارش؛ تحلیل کندل انجام نشد."
+            item["trade_signal"] = None
+            item["automatic_paper_entry_enabled"] = False
+
+    shortlist.sort(key=lambda item: (
+        item.get("opportunity_score") is None,
+        -(item.get("opportunity_score") or 0),
+        item.get("estimated_total_cost_percent", 999),
+    ))
+    return {
+        "exchange": "binance",
+        "market_type": "spot",
+        "quote_currency": "USDT",
+        "available_market_count": len(symbols),
+        "observed_market_count": len(observed),
+        "orderbook_candidate_count": len(candidates),
+        "technical_analysis_count": len(technical_targets),
+        "confirmed_multi_timeframe_watch_count": sum(
+            1 for item in shortlist
+            if item.get("classification") == "multi_timeframe_watch_long"
+        ),
+        "request_error_count": errors,
+        "filters": {
+            "max_spread_percent": 0.75,
+            "estimated_fee_percent_round_trip": 0.20,
+            "estimated_slippage_buffer_percent_round_trip": 0.10,
+            "top_markets_ranked_by": "24h_quote_volume",
+        },
+        "results": shortlist,
+        "trading_mode": "watch_only",
+        "paper_auto_entry_enabled": False,
+        "live_trading_enabled": False,
+        "message": "داده عمومی بازار اسپات بایننس؛ تمام نتایج فقط برای پایش هستند. ورود خودکار آزمایشی یا سفارش واقعی از این اتصال انجام نمی‌شود.",
+    }
+
+
 @app.get("/analysis/nobitex/{symbol}")
 async def analyze_nobitex_symbol(
     symbol: str,
@@ -1810,6 +1953,38 @@ async def _automatic_scan_cycle() -> None:
             except Exception as exc:
                 errors[quote] = str(exc)[:300]
                 logger.exception("paper_scan_market_failed quote=%s elapsed_seconds=%.1f", quote, time.monotonic() - quote_started)
+
+        # Binance is an independent global-market feed. Its failures are isolated
+        # and it is strictly watch-only; it never opens paper or live positions.
+        try:
+            binance_report = await scan_binance_opportunities(limit=20)
+            PAPER_AUTO_SCAN_STATE["last_binance_scan_summary"] = {
+                key: binance_report.get("exchange"),
+                market_type: binance_report.get("market_type"),
+                available_market_count: binance_report.get("available_market_count"),
+                observed_market_count: binance_report.get("observed_market_count"),
+                orderbook_candidate_count: binance_report.get("orderbook_candidate_count"),
+                technical_analysis_count: binance_report.get("technical_analysis_count"),
+                confirmed_multi_timeframe_watch_count: binance_report.get("confirmed_multi_timeframe_watch_count"),
+                request_error_count: binance_report.get("request_error_count"),
+                results: binance_report.get("results", [])[:10],
+                scanned_at: datetime.now(timezone.utc).isoformat(),
+                paper_auto_entry_enabled: False,
+                live_trading_enabled: False,
+            }
+            logger.warning(
+                "paper_binance_scan_completed observed=%s candidates=%s technical=%s errors=%s",
+                binance_report.get("observed_market_count"),
+                binance_report.get("orderbook_candidate_count"),
+                binance_report.get("technical_analysis_count"),
+                binance_report.get("request_error_count"),
+            )
+        except Exception as exc:
+            errors["Binance"] = str(exc)[:300]
+            PAPER_AUTO_SCAN_STATE["last_binance_scan_error"] = str(exc)[:300]
+            logger.exception("paper_binance_scan_failed")
+        else:
+            PAPER_AUTO_SCAN_STATE["last_binance_scan_error"] = None
 
         irt_report = reports.get("IRT")
         usdt_report = reports.get("USDT")
