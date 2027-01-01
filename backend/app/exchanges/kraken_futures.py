@@ -37,7 +37,7 @@ def eligible_perpetuals(payload: dict[str, Any], limit: int = 20) -> list[str]:
             continue
         symbol = str(item.get("symbol", "")).upper()
         pair = str(item.get("pair", "")).upper()
-        if not symbol.startswith("PF_") or not pair.endswith(":USD"):
+        if not symbol.startswith(("PF_", "PI_")) or not pair.endswith(":USD"):
             continue
         if item.get("suspended") is True:
             continue
@@ -53,7 +53,7 @@ def eligible_perpetuals(payload: dict[str, Any], limit: int = 20) -> list[str]:
     selected = [symbol for _, symbol in ranked[:max(1, min(int(limit), 30))]]
     # Keep liquid precious-metal and energy perps visible even when outside the
     # top-volume crypto universe. These are derivatives, not spot XAU/XAG prices.
-    always_watch = ("PF_XAUUSD", "PF_XAGUSD", "PF_WTIOILUSD", "PF_BRENTOILUSD")
+    always_watch = ("PI_XBTUSD", "PI_ETHUSD", "PF_XAUUSD", "PF_XAGUSD", "PF_WTIOILUSD", "PF_BRENTOILUSD")
     available = {symbol for _, symbol in ranked}
     for symbol in always_watch:
         if symbol in available and symbol not in selected:
@@ -90,6 +90,8 @@ def parse_orderbook(symbol: str, payload: dict[str, Any]) -> dict[str, Any]:
         "bids": bids,
         "asks": asks,
         "quote_currency": "USD",
+        "contract_type": "inverse" if symbol.startswith("PI_") else "linear",
+        "contract_size": 1.0,
         "short_selling_supported": True,
     }
 
@@ -152,8 +154,8 @@ async def get_universe(limit: int = 20) -> list[str]:
 
 async def get_orderbook(symbol: str) -> dict[str, Any]:
     clean = symbol.strip().upper()
-    if not clean.startswith("PF_") or not clean.replace("_", "").isalnum():
-        raise ValueError("Only Kraken PF_ perpetual futures symbols are supported.")
+    if not clean.startswith(("PF_", "PI_")) or not clean.replace("_", "").isalnum():
+        raise ValueError("Only Kraken PF_/PI_ perpetual futures symbols are supported.")
     payload = await _get(f"{REST_BASE}/orderbook", {"symbol": clean})
     return parse_orderbook(clean, payload)
 
@@ -163,8 +165,8 @@ async def get_candles(symbol: str, interval: str, count: int = 100) -> list[dict
     if interval not in intervals:
         raise ValueError("Only 5m and 15m Kraken futures candles are supported.")
     clean = symbol.strip().upper()
-    if not clean.startswith("PF_") or not clean.replace("_", "").isalnum():
-        raise ValueError("Only Kraken PF_ perpetual futures symbols are supported.")
+    if not clean.startswith(("PF_", "PI_")) or not clean.replace("_", "").isalnum():
+        raise ValueError("Only Kraken PF_/PI_ perpetual futures symbols are supported.")
     seconds, resolution = intervals[interval]
     payload = await _get(f"{CHART_BASE}/trade/{clean}/{resolution}", {"count": min(max(int(count), 55), 200)})
     return parse_closed_candles(payload, seconds)
