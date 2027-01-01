@@ -1824,8 +1824,19 @@ async def _automatic_scan_cycle() -> None:
 
 
 async def _paper_auto_scan_loop():
+    """Keep the scanner alive after transient cycle failures; cancellation still shuts it down."""
     while True:
-        await _automatic_scan_cycle()
+        try:
+            await _automatic_scan_cycle()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            error_text = f"scan_worker: {type(exc).__name__}: {exc}"[:300]
+            PAPER_AUTO_SCAN_STATE["last_error"] = error_text
+            PAPER_AUTO_SCAN_STATE["last_worker_error_at"] = datetime.now(timezone.utc).isoformat()
+            await _send_telegram_alert(
+                f"⚠️ خطای حلقه اسکن همراه‌تریدر؛ تلاش بعدی ادامه می‌یابد:\\n{error_text}"
+            )
         await asyncio.sleep(PAPER_AUTO_SCAN_INTERVAL_SECONDS)
 
 
