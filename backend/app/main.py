@@ -458,6 +458,7 @@ async def scan_nobitex_opportunities(
     shortlist = candidates[:limit]
     # USDT/IRT is a first-class opportunity: reserve a slot for it in both
     # capped lists without exceeding the caller's requested limits.
+    usdt_market_present = quote == "IRT" and "USDTIRT" in all_books
     usdt_candidate = next((item for item in candidates if item.get("symbol") == "USDTIRT"), None) if quote == "IRT" else None
     if usdt_candidate is not None and usdt_candidate not in shortlist:
         if len(shortlist) >= limit and shortlist:
@@ -689,13 +690,17 @@ async def scan_nobitex_opportunities(
     usdt_market_context = (
         {
             "symbol": "USDTIRT",
-            "status": "not_in_orderbook_candidates",
-            "message": "بازار تتر در این اسکن از فیلتر اعتبار دفتر سفارش، فاصله قیمت یا عمق عبور نکرد؛ برای جلوگیری از ورود پرریسک، تحلیل تکنیکال و ورود آزمایشی انجام نشد.",
+            "status": "not_in_orderbook_candidates" if usdt_market_present else "unavailable",
+            "message": (
+                "دفتر سفارش تتر موجود است اما از فیلتر اعتبار، فاصله قیمت یا عمق عبور نکرد؛ "
+                "تغییر ۲۴ساعته همچنان جداگانه پایش می‌شود و ورود آزمایشی انجام نمی‌شود."
+                if usdt_market_present else "بازار USDTIRT در پاسخ دفتر سفارش نوبیتکس موجود نبود."
+            ),
         }
         if quote == "IRT"
         else {"symbol": "USDTIRT", "status": "not_applicable", "message": "این گزارش برای بازارهای با مظنه تتر است، نه بازار USDT/IRT."}
     )
-    if usdt_candidate is not None:
+    if usdt_market_present:
         try:
             hourly_candles, hourly_close_time = await fetch_closed_history("USDTIRT", "60")
             hourly_freshness = _timeframe_snapshot_freshness(
@@ -708,12 +713,13 @@ async def scan_nobitex_opportunities(
                     change_toman = latest_hourly_close - close_24h_ago
                     change_percent = (change_toman / close_24h_ago) * 100.0
                     trend_24h = "rising" if change_percent >= 0.2 else "falling" if change_percent <= -0.2 else "sideways"
-                    usdt_candidate.update({
-                        "price_change_24h_toman": round(change_toman, 2),
-                        "price_change_24h_percent": round(change_percent, 4),
-                        "trend_24h": trend_24h,
-                        "market_momentum_24h_status": "ok",
-                    })
+                    if usdt_candidate is not None:
+                        usdt_candidate.update({
+                            "price_change_24h_toman": round(change_toman, 2),
+                            "price_change_24h_percent": round(change_percent, 4),
+                            "trend_24h": trend_24h,
+                            "market_momentum_24h_status": "ok",
+                        })
                     usdt_market_context = {
                         "symbol": "USDTIRT",
                         "status": "ok",
