@@ -1276,6 +1276,39 @@ def _select_technical_shortlist(candidates: list[dict[str, Any]], limit: int) ->
     return candidates[:min(requested, len(candidates))]
 
 
+def _technical_data_quality_diagnostics(results: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
+    """Summarize candle statuses and data-quality reasons without hiding missing frames."""
+    status_counts: dict[str, int] = {}
+    reason_counts: dict[str, int] = {}
+    flag_counts: dict[str, int] = {}
+    alignment_counts: dict[str, int] = {}
+    price_alignment_counts: dict[str, int] = {}
+    for item in results:
+        technical = item.get("technical_analysis") or {}
+        for timeframe in ("5m", "15m"):
+            frame = technical.get(timeframe) or {}
+            status = str(frame.get("status") or "missing")
+            status_key = f"{timeframe}:{status}"
+            status_counts[status_key] = status_counts.get(status_key, 0) + 1
+            reason = str(frame.get("reason") or frame.get("error") or "none")
+            reason_key = f"{timeframe}:{reason}"
+            reason_counts[reason_key] = reason_counts.get(reason_key, 0) + 1
+            for flag in frame.get("data_quality_flags") or []:
+                flag_key = f"{timeframe}:{str(flag)}"
+                flag_counts[flag_key] = flag_counts.get(flag_key, 0) + 1
+        alignment = str(item.get("timeframe_alignment_status") or "missing")
+        alignment_counts[alignment] = alignment_counts.get(alignment, 0) + 1
+        price_alignment = str(item.get("entry_price_alignment_status") or "missing")
+        price_alignment_counts[price_alignment] = price_alignment_counts.get(price_alignment, 0) + 1
+    return {
+        "frame_statuses": status_counts,
+        "frame_reasons": reason_counts,
+        "data_quality_flags": flag_counts,
+        "timeframe_alignment": alignment_counts,
+        "entry_price_alignment": price_alignment_counts,
+    }
+
+
 async def scan_binance_futures_opportunities(
     limit: int = Query(10, ge=5, le=30, description="تعداد قراردادهای دائمی USDT برتر"),
 ):
@@ -1507,11 +1540,11 @@ async def scan_bybit_futures_opportunities(
 
 @app.get("/scan/kraken/futures/opportunities")
 async def scan_kraken_futures_opportunities(
-    limit: int = Query(10, ge=5, le=30, description="تعداد قراردادهای دائمی USD برتر"),
+    limit: int = Query(10, ge=5, le=40, description="تعداد قراردادهای دائمی USD برتر"),
 ):
     """Scan public Kraken perpetual futures for symmetric BUY/SELL setups."""
     symbols, ticker_snapshot = await asyncio.wait_for(
-        get_kraken_futures_universe_snapshot(limit=min(limit * 2, 30)), timeout=15.0
+        get_kraken_futures_universe_snapshot(limit=min(limit * 2, 40)), timeout=15.0
     )
     semaphore = asyncio.Semaphore(4)
     async def inspect_book(symbol: str):
@@ -3050,7 +3083,7 @@ async def _automatic_scan_cycle() -> None:
                 logger.warning("paper_bybit_futures_unavailable error=%s detail=%s; trying Kraken", type(bybit_exc).__name__, str(bybit_exc)[:180])
                 try:
                     futures_report = await asyncio.wait_for(
-                        scan_kraken_futures_opportunities(limit=24), timeout=75.0
+                        scan_kraken_futures_opportunities(limit=34), timeout=75.0
                     )
                     futures_provider = "kraken"
                 except Exception as kraken_exc:
@@ -3466,6 +3499,8 @@ async def _automatic_scan_cycle() -> None:
                 "observed_market_count": report.get("observed_market_count"),
                 "orderbook_candidate_count": report.get("orderbook_candidate_count"),
                 "technical_analysis_count": report.get("technical_analysis_count"),
+                "technical_status_counts": report.get("technical_status_counts"),
+                "technical_data_quality": _technical_data_quality_diagnostics(report.get("results", [])),
                 "confirmed_multi_timeframe_watch_count": report.get("confirmed_multi_timeframe_watch_count"),
                 "technical_classification_counts": report.get("technical_classification_counts"),
                 "auto_opened_count": (
@@ -3539,20 +3574,26 @@ async def _automatic_scan_cycle() -> None:
             "note": "بازارهای IRT و USDT نوبیتکس، قراردادهای دائمی Binance و فارکس/فلزات در صورت تنظیم کلید داده پایش می‌شوند؛ دفتر جهانی مستقل و دلاری است و فقط معاملات آزمایشی ۱× ثبت می‌کند.",
         }
         scan_number = PAPER_AUTO_SCAN_STATE["scan_count"]
+        total_opened_this_cycle = len(opened) + len(global_entries)
         logger.warning(
-            "paper_scan_cycle_completed scan=%s elapsed_seconds=%.1f opened=%s candidates=%s errors=%s",
+            "paper_scan_cycle_completed scan=%s elapsed_seconds=%.1f opened=%s local_opened=%s global_opened=%s candidates=%s errors=%s",
             scan_number,
             time.monotonic() - cycle_started,
+            total_opened_this_cycle,
             len(opened),
+            len(global_entries),
             entry_diagnostics["candidate_count"],
             errors,
         )
-        if scan_number == 1 or scan_number % 5 == 0 or opened or errors:
+        logger.warning("paper_usdt_entry_diagnostics scan=%s details=%s", scan_number, usdt_entry_diagnostics)
+        if scan_number == 1 or scan_number % 5 == 0 or total_opened_this_cycle or errors:
             logger.warning(
-                "paper_scan_diagnostics scan=%s markets=%s entries=%s errors=%s",
+                "paper_scan_diagnostics scan=%s markets=%s entries=%s usdt_entries=%s global_entries=%s errors=%s",
                 scan_number,
                 quote_summaries,
                 entry_diagnostics,
+                usdt_entry_diagnostics,
+                PAPER_AUTO_SCAN_STATE.get("last_global_paper_entry_diagnostics"),
                 errors,
             )
 
