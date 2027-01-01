@@ -1255,6 +1255,7 @@ async def scan_forex_opportunities():
         )
         return {
             "symbol": symbol,
+            "asset_class": "precious_metal_spot" if symbol.startswith(("XAU/", "XAG/")) else "forex",
             "status": "analyzed" if five.get("status") == "analyzed" and fifteen.get("status") == "analyzed" else "data_unavailable",
             "quote": quote,
             "technical_analysis": {"5m": five, "15m": fifteen},
@@ -1275,7 +1276,7 @@ async def scan_forex_opportunities():
     ]
     return {
         "provider": "twelve_data",
-        "market_type": "forex_spot",
+        "market_type": "forex_and_precious_metals",
         "symbols_scanned": len(DEFAULT_FX_SYMBOLS),
         "buy_watch_count": sum(1 for item in normalized if item.get("classification") == "multi_timeframe_watch_long"),
         "sell_watch_count": sum(1 for item in normalized if item.get("classification") == "multi_timeframe_watch_short"),
@@ -2137,7 +2138,7 @@ async def _automatic_scan_cycle() -> None:
         else:
             PAPER_AUTO_SCAN_STATE["last_binance_scan_error"] = None
 
-        # Forex data has a separate 20-minute cadence to respect the free
+        # Forex and metals use a separate 30-minute cadence to respect the free
         # provider's daily credit budget. Missing API credentials are reported,
         # not treated as a failed crypto/Nobitex cycle.
         forex_due = True
@@ -2147,7 +2148,7 @@ async def _automatic_scan_cycle() -> None:
                 last_forex_at = datetime.fromisoformat(str(last_forex_raw).replace("Z", "+00:00"))
                 if last_forex_at.tzinfo is None:
                     last_forex_at = last_forex_at.replace(tzinfo=timezone.utc)
-                forex_due = (datetime.now(timezone.utc) - last_forex_at.astimezone(timezone.utc)).total_seconds() >= 1200
+                forex_due = (datetime.now(timezone.utc) - last_forex_at.astimezone(timezone.utc)).total_seconds() >= 1800
             except (TypeError, ValueError, OverflowError):
                 forex_due = True
         if forex_due:
