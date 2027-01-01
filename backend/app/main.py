@@ -1748,7 +1748,10 @@ async def scan_forex_opportunities():
             "classification_label": label,
             "trade_direction": direction,
             "trade_signal": direction if classification in ("multi_timeframe_watch_long", "multi_timeframe_watch_short") else None,
-            "paper_auto_entry_enabled": False,
+            "latest_5m_close_time": five_close_time,
+            "latest_15m_close_time": fifteen_close_time,
+            "quote_age_seconds": quote_age,
+            "paper_auto_entry_enabled": _paper_storage_is_durable() and symbol in ("EUR/USD", "GBP/USD", "XAU/USD", "XAG/USD"),
             "live_trading_enabled": False,
         }
 
@@ -1765,9 +1768,9 @@ async def scan_forex_opportunities():
         "buy_watch_count": sum(1 for item in normalized if item.get("classification") == "multi_timeframe_watch_long"),
         "sell_watch_count": sum(1 for item in normalized if item.get("classification") == "multi_timeframe_watch_short"),
         "results": normalized,
-        "paper_auto_entry_enabled": False,
+        "paper_auto_entry_enabled": _paper_storage_is_durable(),
         "live_trading_enabled": False,
-        "message": "داده فارکس بدون حجم ساختگی تحلیل می‌شود؛ نتیجه فعلاً فقط سیگنال پایش است.",
+        "message": "داده فارکس بدون حجم ساختگی تحلیل می‌شود؛ ورود آزمایشی فقط پس از تازه‌سازی قیمت و کنترل ریسک ممکن است.",
     }
 
 
@@ -2095,20 +2098,41 @@ def _open_global_paper_trade(
             quote_currency=quote_currency,
         )
         if result.get("trade"):
-            result["trade"]["quote_currency"] = quote_currency
-            _persist_global_paper_account()
+            trade = result["trade"]
+            trade["quote_currency"] = quote_currency
+            try:
+                _persist_global_paper_account()
+            except Exception:
+                GLOBAL_PAPER_ACCOUNT["positions"].pop(str(trade["trade_id"]), None)
+                GLOBAL_PAPER_ACCOUNT["cash_usd"] = previous_cash
+                GLOBAL_PAPER_ACCOUNT["next_trade_id"] = previous_next_trade_id
+                logger.exception("global_paper_open_persistence_failed market=%s symbol=%s", market, symbol)
+                return {"rejected_reason": "global_paper_persistence_failed"}
         return result
 
 
 def _close_global_paper_trade(trade_id: str, price: float, reason: str) -> dict[str, Any] | None:
     with GLOBAL_PAPER_ACCOUNT_LOCK:
+        original = GLOBAL_PAPER_ACCOUNT["positions"].get(str(trade_id))
+        if original is None:
+            return None
+        original = dict(original)
+        previous_cash = float(GLOBAL_PAPER_ACCOUNT["cash_usd"])
+        previous_journal_length = len(GLOBAL_PAPER_ACCOUNT["journal"])
         closed = close_global_position(
             GLOBAL_PAPER_ACCOUNT, trade_id, price, reason,
             fee_rate=GLOBAL_PAPER_FEE_RATE,
             slippage_rate=GLOBAL_PAPER_EXIT_SLIPPAGE_RATE,
         )
         if closed:
-            _persist_global_paper_account()
+            try:
+                _persist_global_paper_account()
+            except Exception:
+                GLOBAL_PAPER_ACCOUNT["cash_usd"] = previous_cash
+                GLOBAL_PAPER_ACCOUNT["positions"][str(trade_id)] = original
+                del GLOBAL_PAPER_ACCOUNT["journal"][previous_journal_length:]
+                logger.exception("global_paper_close_persistence_failed trade_id=%s", trade_id)
+                raise
         return closed
 
 
@@ -2645,6 +2669,15 @@ def _paper_open_locked(request: PaperOpenRequest):
         "live_trading_enabled": False,
     }
 
+def _fx_entry_snapshot_block_reason(item: dict[str, Any], now_ts: int) -> str | None:
+    """Reject stale FX candle snapshots before any fresh quote is requested."""
+    five_close = int(item.get("latest_5m_close_time") or 0)
+    fifteen_close = int(item.get("latest_15m_close_time") or 0)
+    if not (0 <= now_ts - five_close <= 600 and 0 <= now_ts - fifteen_close <= 900):
+        return "fx_technical_snapshot_stale"
+    return None
+
+
 def _paper_candidate_entry_block_reason(item: dict[str, Any]) -> str | None:
     """Return the first explicit reason a live-market candidate cannot become a paper trade."""
     if not _paper_storage_is_durable():
@@ -2746,6 +2779,7 @@ async def _auto_open_paper_candidate_async(item: dict[str, Any]) -> dict[str, An
         return {
             "rejected_reason": "paper_risk_or_ledger_rejected",
             "rejection_status_code": exc.status_code,
+            "rejection_detail": str(exc.detail)[:180],
         }
 
 
@@ -2933,51 +2967,85 @@ async def _automatic_scan_cycle() -> None:
         # FX/metals scanning runs in its own background task. The main crypto
         # cycle only consumes the latest completed FX snapshot below.
 
-        # If Twelve Data is configured, allow USD-quoted FX/metals to use the same
-        # isolated global paper ledger. USD/JPY remains watch-only because its
-        # quote currency is JPY and no FX conversion is configured.
+        # FX results are produced by a slower, quota-limited worker. Never reuse
+        # an old signal or its old bid/ask: require a recent scan, fresh candles,
+        # and a new executable quote immediately before paper entry.
         forex_summary_for_entries = PAPER_AUTO_SCAN_STATE.get("last_forex_scan_summary") or {}
         if not global_entries and forex_summary_for_entries.get("enabled", True):
-            for item in forex_summary_for_entries.get("results", []):
-                if item.get("classification") not in ("multi_timeframe_watch_long", "multi_timeframe_watch_short"):
-                    continue
-                symbol = str(item.get("symbol") or "")
-                if symbol not in ("EUR/USD", "GBP/USD", "XAU/USD", "XAG/USD"):
-                    global_rejections["unsupported_fx_quote_currency"] = global_rejections.get("unsupported_fx_quote_currency", 0) + 1
-                    continue
-                if float(item.get("opportunity_score") or 0) < 65.0:
-                    continue
-                quote = item.get("quote") or {}
-                bid, ask = float(quote.get("bid") or 0), float(quote.get("ask") or 0)
-                if bid <= 0 or ask <= bid:
-                    global_rejections["fx_executable_bid_ask_unavailable"] = global_rejections.get("fx_executable_bid_ask_unavailable", 0) + 1
-                    continue
-                side = "LONG" if item.get("trade_direction") == "BUY" else "SHORT"
-                entry = ask if side == "LONG" else bid
-                atr = float((item.get("technical_analysis", {}).get("15m") or {}).get("atr14") or 0)
-                if atr <= 0:
-                    global_rejections["fx_atr_unavailable"] = global_rejections.get("fx_atr_unavailable", 0) + 1
-                    continue
-                stop, target = (
-                    (entry - 1.5 * atr, entry + 3.0 * atr)
-                    if side == "LONG" else (entry + 1.5 * atr, entry - 3.0 * atr)
-                )
-                result = _open_global_paper_trade(
-                    symbol=symbol, market="twelve_data_fx", side=side,
-                    entry=entry, stop=stop, target=target,
-                    score=float(item["opportunity_score"]), quote_currency="USD",
-                )
-                if result.get("trade"):
-                    global_entries.append(result["trade"])
-                    await _send_telegram_alert(
-                        f"🌐 معامله آزمایشی جهانی باز شد: {symbol} {side}\n"
-                        f"ورود: {entry:.8g} | حد ضرر: {stop:.8g} | حد سود: {target:.8g}\n"
-                        f"ارزش موقعیت: {result['trade']['notional_usd']:.2f} USD | ریسک: {result['trade']['planned_loss_usd']:.2f} USD\n"
-                        "اهرم ۱×؛ فقط آزمایشی و بدون سفارش واقعی."
+            fx_scan_age = _timestamp_age_seconds(forex_summary_for_entries.get("scanned_at"))
+            fx_items = forex_summary_for_entries.get("results", [])
+            qualified_fx_items = [
+                item for item in fx_items
+                if item.get("classification") in ("multi_timeframe_watch_long", "multi_timeframe_watch_short")
+            ]
+            if fx_scan_age is None or fx_scan_age > 180:
+                if qualified_fx_items:
+                    global_rejections["fx_scan_snapshot_stale"] = len(qualified_fx_items)
+            else:
+                for item in qualified_fx_items:
+                    symbol = str(item.get("symbol") or "")
+                    if symbol not in ("EUR/USD", "GBP/USD", "XAU/USD", "XAG/USD"):
+                        global_rejections["unsupported_fx_quote_currency"] = global_rejections.get("unsupported_fx_quote_currency", 0) + 1
+                        continue
+                    if float(item.get("opportunity_score") or 0) < 65.0:
+                        global_rejections["fx_score_below_minimum"] = global_rejections.get("fx_score_below_minimum", 0) + 1
+                        continue
+                    now_ts = int(datetime.now(timezone.utc).timestamp())
+                    freshness_reason = _fx_entry_snapshot_block_reason(item, now_ts)
+                    if freshness_reason:
+                        global_rejections[freshness_reason] = global_rejections.get(freshness_reason, 0) + 1
+                        continue
+                    try:
+                        fresh_quote = await get_fx_quote(symbol)
+                    except (TwelveDataError, ValueError, httpx.HTTPError):
+                        global_rejections["fx_fresh_quote_unavailable"] = global_rejections.get("fx_fresh_quote_unavailable", 0) + 1
+                        continue
+                    quote_ts = fresh_quote.get("quote_timestamp_unix")
+                    quote_age = now_ts - int(quote_ts or 0)
+                    if not (0 <= quote_age <= 180):
+                        global_rejections["fx_fresh_quote_stale"] = global_rejections.get("fx_fresh_quote_stale", 0) + 1
+                        continue
+                    bid = float(fresh_quote.get("bid") or 0)
+                    ask = float(fresh_quote.get("ask") or 0)
+                    spread = fresh_quote.get("spread_percent")
+                    if not (math.isfinite(bid) and math.isfinite(ask) and bid > 0 and ask > bid):
+                        global_rejections["fx_executable_bid_ask_unavailable"] = global_rejections.get("fx_executable_bid_ask_unavailable", 0) + 1
+                        continue
+                    if not isinstance(spread, (int, float)) or not math.isfinite(float(spread)) or float(spread) > 0.08:
+                        global_rejections["fx_fresh_spread_above_limit"] = global_rejections.get("fx_fresh_spread_above_limit", 0) + 1
+                        continue
+                    side = "LONG" if item.get("trade_direction") == "BUY" else "SHORT"
+                    entry = ask if side == "LONG" else bid
+                    technical = item.get("technical_analysis", {}).get("15m") or {}
+                    atr = float(technical.get("atr14") or 0)
+                    signal_close = float(technical.get("last_close") or 0)
+                    if not (math.isfinite(atr) and atr > 0 and math.isfinite(signal_close) and signal_close > 0):
+                        global_rejections["fx_atr_or_signal_price_unavailable"] = global_rejections.get("fx_atr_or_signal_price_unavailable", 0) + 1
+                        continue
+                    fresh_mid = (bid + ask) / 2
+                    if abs(fresh_mid - signal_close) > 0.5 * atr:
+                        global_rejections["fx_price_diverged_from_signal"] = global_rejections.get("fx_price_diverged_from_signal", 0) + 1
+                        continue
+                    stop, target = (
+                        (entry - 1.5 * atr, entry + 3.0 * atr)
+                        if side == "LONG" else (entry + 1.5 * atr, entry - 3.0 * atr)
                     )
-                    break
-                reason = result.get("rejected_reason", "unknown")
-                global_rejections[reason] = global_rejections.get(reason, 0) + 1
+                    result = _open_global_paper_trade(
+                        symbol=symbol, market="twelve_data_fx", side=side,
+                        entry=entry, stop=stop, target=target,
+                        score=float(item["opportunity_score"]), quote_currency="USD",
+                    )
+                    if result.get("trade"):
+                        global_entries.append(result["trade"])
+                        await _send_telegram_alert(
+                            f"🌐 معامله آزمایشی جهانی باز شد: {symbol} {side}\n"
+                            f"ورود: {entry:.8g} | حد ضرر: {stop:.8g} | حد سود: {target:.8g}\n"
+                            f"ارزش موقعیت: {result['trade']['notional_usd']:.2f} USD | ریسک: {result['trade']['planned_loss_usd']:.2f} USD\n"
+                            "اهرم ۱×؛ فقط آزمایشی و بدون سفارش واقعی."
+                        )
+                        break
+                    reason = result.get("rejected_reason", "unknown")
+                    global_rejections[reason] = global_rejections.get(reason, 0) + 1
 
         PAPER_AUTO_SCAN_STATE["last_global_paper_entries"] = global_entries
         PAPER_AUTO_SCAN_STATE["last_global_paper_entry_diagnostics"] = {
@@ -3049,9 +3117,22 @@ async def _automatic_scan_cycle() -> None:
                 break
             rejected = entry_diagnostics["rejected_by_reason"]
             reason = result.get("rejected_reason", "unknown_post_signal_rejection")
+            if reason == "paper_risk_or_ledger_rejected":
+                detail = result.get("rejection_detail") or "unspecified_http_rejection"
+                reason = f"paper_risk_or_ledger_rejected:{detail}"
             rejected[reason] = rejected.get(reason, 0) + 1
 
         entry_diagnostics["opened_count"] = len(opened)
+        entry_diagnostics["paper_account_risk_snapshot"] = {
+            "cash_available_toman": round(float(PAPER_ACCOUNT.get("cash_toman", 0.0)), 2),
+            "open_position_count": len(PAPER_ACCOUNT.get("positions", {})),
+            "open_risk_toman": round(_paper_open_risk_toman(), 2),
+            "daily_realized_loss_toman": round(_paper_daily_realized_loss_toman(), 2),
+            "max_risk_per_trade_toman": settings.max_risk_per_trade_toman,
+            "max_open_risk_toman": settings.max_open_risk_toman,
+            "max_daily_loss_toman": settings.max_daily_loss_toman,
+            "ledger_reconciliation": _paper_ledger_reconciliation(),
+        }
         PAPER_AUTO_SCAN_STATE["last_entry_diagnostics"] = entry_diagnostics
 
         all_results = []
@@ -3067,7 +3148,10 @@ async def _automatic_scan_cycle() -> None:
             all_results.append({
                 **item,
                 "market_quote": "FX",
-                "automatic_paper_entry_enabled_for_quote": False,
+                "automatic_paper_entry_enabled_for_quote": (
+                    _paper_storage_is_durable()
+                    and item.get("symbol") in ("EUR/USD", "GBP/USD", "XAU/USD", "XAG/USD")
+                ),
             })
         binance_summary = PAPER_AUTO_SCAN_STATE.get("last_binance_scan_summary") or {}
         for item in binance_summary.get("results", []):
@@ -3190,7 +3274,7 @@ async def _paper_forex_scan_loop():
                 "sell_watch_count": forex_report.get("sell_watch_count", 0),
                 "results": forex_report.get("results", []),
                 "scanned_at": datetime.now(timezone.utc).isoformat(),
-                "paper_auto_entry_enabled": False,
+                "paper_auto_entry_enabled": bool(forex_report.get("paper_auto_entry_enabled")) and _paper_storage_is_durable(),
                 "live_trading_enabled": False,
             }
             PAPER_AUTO_SCAN_STATE["last_forex_scan_at"] = datetime.now(timezone.utc).isoformat()
