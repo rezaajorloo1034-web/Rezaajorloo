@@ -602,7 +602,14 @@ async def scan_nobitex_opportunities(
             candidates.append(item)
 
     candidates.sort(key=lambda item: (
-        not item.get("pressure_persistence", {}).get("persistent_buy_pressure", False),
+        not (
+            item.get("pressure_persistence", {}).get("persistent_buy_pressure", False)
+            if quote == "IRT"
+            else (
+                item.get("pressure_persistence", {}).get("persistent_buy_pressure", False)
+                or item.get("pressure_persistence", {}).get("persistent_sell_pressure", False)
+            )
+        ),
         item["estimated_total_cost_percent"],
         -float(item.get("min_side_notional_top10") or 0),
     ))
@@ -731,6 +738,7 @@ async def scan_nobitex_opportunities(
                 slippage_buffer_percent=slippage_buffer_percent,
                 expected_interval_seconds=interval,
                 risk_safety_factor=0.90,
+                calculate_position_size=(quote == "IRT"),
             )
             analysis["latest_closed_candle_time"] = latest_close_time
             analysis["snapshot_close_time"] = latest_close_time
@@ -758,22 +766,30 @@ async def scan_nobitex_opportunities(
             else None
         )
         candidate_cash = cash_available if sizing_blocked_reason is None else 0.0
-        item["position_sizing_context"] = {
-            "cash_available_toman": round(cash_available, 2),
-            "available_risk_budget_toman": round(available_risk_budget, 2),
-            "max_position_exposure_percent": max_position_exposure_percent,
-            "max_position_value_toman": round(max_position_value_toman, 2),
-            "risk_safety_factor": 0.90,
-            "risk_safety_buffer_percent": 10.0,
-            "fee_percent_per_side": fee_percent_per_side,
-            "slippage_buffer_percent_round_trip": slippage_buffer_percent,
-            "entry_price_basis": "best_ask",
-            "open_position_count": len(open_positions),
-            "open_position_slots_remaining": open_slots_remaining,
-            "symbol_already_open": symbol_already_open,
-            "sizing_blocked_reason": sizing_blocked_reason,
-            "note": "هر نماد یک گزینه مستقل است؛ حجم همه نتایج را نمی‌توان هم‌زمان با کل موجودی اجرا کرد.",
-        }
+        if quote == "IRT":
+            item["position_sizing_context"] = {
+                "cash_available_toman": round(cash_available, 2),
+                "available_risk_budget_toman": round(available_risk_budget, 2),
+                "max_position_exposure_percent": max_position_exposure_percent,
+                "max_position_value_toman": round(max_position_value_toman, 2),
+                "risk_safety_factor": 0.90,
+                "risk_safety_buffer_percent": 10.0,
+                "fee_percent_per_side": fee_percent_per_side,
+                "slippage_buffer_percent_round_trip": slippage_buffer_percent,
+                "entry_price_basis": "best_ask",
+                "open_position_count": len(open_positions),
+                "open_position_slots_remaining": open_slots_remaining,
+                "symbol_already_open": symbol_already_open,
+                "sizing_blocked_reason": sizing_blocked_reason,
+                "note": "هر نماد یک گزینه مستقل است؛ حجم همه نتایج را نمی‌توان هم‌زمان با کل موجودی اجرا کرد.",
+            }
+        else:
+            item["position_sizing_context"] = {
+                "status": "not_applicable",
+                "reason": "quote_currency_is_usdt",
+                "automatic_paper_entry_enabled": False,
+                "note": "بازار USDT فقط برای پایش جهانی است؛ اندازه موقعیت تومانی برای این قیمت‌ها محاسبه نمی‌شود.",
+            }
         best_ask = float(item["best_ask"])
         histories = await asyncio.gather(
             fetch_closed_history(symbol, "5"),
@@ -801,11 +817,28 @@ async def scan_nobitex_opportunities(
             else "excessive_skew" if both_analyzed
             else "one_or_more_timeframes_unavailable"
         )
+        directional_preview = None
+        if quote == "USDT" and both_analyzed and timeframe_alignment_ok:
+            pressure = item.get("orderbook_pressure")
+            pressure_history = item.get("pressure_persistence", {})
+            persistent_pressure = (
+                pressure == "buy_side" and pressure_history.get("persistent_buy_pressure", False)
+            ) or (
+                pressure == "sell_side" and pressure_history.get("persistent_sell_pressure", False)
+            )
+            directional_preview = score_directional_opportunity(
+                five_min, fifteen_min, pressure,
+                float(item.get("estimated_total_cost_percent") or 0.0),
+                persistent_pressure,
+            )
+        preview_direction = directional_preview[3] if directional_preview else None
+        price_reference = float(item["best_bid"]) if preview_direction == "SELL" else best_ask
+        item["entry_price_reference"] = price_reference
         price_checks = {}
         if both_analyzed:
             for label, analysis in (("5m", five_min), ("15m", fifteen_min)):
                 price_checks[label] = check_entry_price_alignment(
-                    analysis["last_close"], analysis["atr14"], best_ask
+                    analysis["last_close"], analysis["atr14"], price_reference
                 )
         item["entry_price_reconciliation"] = price_checks
         price_alignment_ok = both_analyzed and all(
@@ -817,11 +850,18 @@ async def scan_nobitex_opportunities(
             else "not_evaluated"
         )
         if timeframe_alignment_ok and price_alignment_ok:
-            score, classification, classification_label = score_opportunity(
-                five_min, fifteen_min, item.get("orderbook_pressure"),
-                float(item.get("estimated_total_cost_percent") or 0.0),
-                bool(item.get("pressure_persistence", {}).get("persistent_buy_pressure", False)),
-            )
+            if quote == "IRT":
+                score, classification, classification_label = score_opportunity(
+                    five_min, fifteen_min, item.get("orderbook_pressure"),
+                    float(item.get("estimated_total_cost_percent") or 0.0),
+                    bool(item.get("pressure_persistence", {}).get("persistent_buy_pressure", False)),
+                )
+                item["trade_direction"] = "BUY" if classification == "multi_timeframe_watch_long" else None
+            else:
+                score, classification, classification_label, direction = directional_preview or (
+                    None, "no_confirmed_directional_setup", "جهت معتبر تأیید نشد.", None
+                )
+                item["trade_direction"] = direction
         elif timeframe_alignment_ok and not price_alignment_ok:
             score, classification, classification_label = (
                 None, "price_divergence_watch_only",
@@ -835,7 +875,11 @@ async def scan_nobitex_opportunities(
         item["opportunity_score"] = score
         item["classification"] = classification
         item["classification_label"] = classification_label
-        item["trade_signal"] = None
+        item["trade_signal"] = (
+            item.get("trade_direction")
+            if quote == "USDT" and classification in ("multi_timeframe_watch_long", "multi_timeframe_watch_short")
+            else None
+        )
         return item
 
     usdt_market_context = (
