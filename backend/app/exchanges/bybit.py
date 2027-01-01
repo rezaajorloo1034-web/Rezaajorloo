@@ -75,7 +75,7 @@ def parse_orderbook(symbol: str, result: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(rows, list):
             return []
         output = []
-        for row in rows[:20]:
+        for row in rows:
             if not isinstance(row, (list, tuple)) or len(row) < 2:
                 continue
             try:
@@ -88,6 +88,9 @@ def parse_orderbook(symbol: str, result: dict[str, Any]) -> dict[str, Any]:
     bids, asks = levels(raw[0]), levels(raw[1])
     if not bids or not asks:
         raise BybitMarketDataError(f"Bybit orderbook for {symbol} is empty or malformed.")
+    bids.sort(key=lambda level: level["price"], reverse=True)
+    asks.sort(key=lambda level: level["price"])
+    bids, asks = bids[:20], asks[:20]
     return {
         "exchange": "bybit",
         "market_type": "linear_usdt_perpetual",

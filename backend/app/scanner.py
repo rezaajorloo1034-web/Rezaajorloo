@@ -17,10 +17,11 @@ def analyze_orderbook(book: dict[str, Any]) -> dict[str, Any]:
         }
 
     try:
-        top_bids = bids[:10]
-        top_asks = asks[:10]
-        parsed_bids = [(float(level["price"]), float(level["amount"])) for level in top_bids]
-        parsed_asks = [(float(level["price"]), float(level["amount"])) for level in top_asks]
+        # Normalize defensively at the analysis boundary as well: adapters
+        # may differ in raw ordering, but spread/depth must always use the
+        # highest bids and lowest asks, not whichever rows arrived first.
+        parsed_bids = [(float(level["price"]), float(level["amount"])) for level in bids]
+        parsed_asks = [(float(level["price"]), float(level["amount"])) for level in asks]
     except (KeyError, TypeError, ValueError, OverflowError):
         return {
             "exchange": book.get("exchange"),
@@ -53,6 +54,9 @@ def analyze_orderbook(book: dict[str, Any]) -> dict[str, Any]:
             "trade_signal": None,
             "message": "قیمت خرید برابر یا بالاتر از قیمت فروش است؛ این دفتر سفارش برای رتبه‌بندی معتبر نیست.",
         }
+
+    parsed_bids = sorted(parsed_bids, key=lambda level: level[0], reverse=True)[:10]
+    parsed_asks = sorted(parsed_asks, key=lambda level: level[0])[:10]
 
     bid_volume = sum(amount for _, amount in parsed_bids)
     ask_volume = sum(amount for _, amount in parsed_asks)

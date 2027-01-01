@@ -128,8 +128,8 @@ async def get_orderbook(pair_id: int) -> dict[str, Any]:
         "exchange": "ramzinex",
         "pair_id": pair_id,
         "currency_note": "واحد قیمت خام مطابق پاسخ صرافی است؛ پیش از نمایش نهایی باید از مشخصات جفت‌ارز تأیید شود.",
-        "bids": buys[:20],
-        "asks": sells[:20],
+        "bids": sorted(buys, key=lambda level: level["price"], reverse=True)[:20],
+        "asks": sorted(sells, key=lambda level: level["price"])[:20],
         "source": f"{BASE_URL}/exchange/api/{API_VERSION}/exchange/orderbooks/{pair_id}/buys_sells",
         "verification": "provisional_public_endpoint_observed_orderbook_schema_unverified",
     }

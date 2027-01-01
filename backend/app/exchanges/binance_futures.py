@@ -59,7 +59,7 @@ def parse_futures_orderbook(symbol: str, payload: dict[str, Any]) -> dict[str, A
         if not isinstance(raw, list):
             return []
         result = []
-        for row in raw[:20]:
+        for row in raw:
             if not isinstance(row, (list, tuple)) or len(row) < 2:
                 continue
             try:
@@ -73,6 +73,9 @@ def parse_futures_orderbook(symbol: str, payload: dict[str, Any]) -> dict[str, A
     bids, asks = parse_levels("bids"), parse_levels("asks")
     if not bids or not asks:
         raise BinanceFuturesError(f"Empty or invalid futures order book for {symbol}.")
+    bids.sort(key=lambda level: level["price"], reverse=True)
+    asks.sort(key=lambda level: level["price"])
+    bids, asks = bids[:20], asks[:20]
     return {
         "exchange": "binance",
         "market_type": "usdt_m_perpetual",

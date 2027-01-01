@@ -33,6 +33,15 @@ def test_orderbook_converts_bybit_bids_and_asks():
     assert book["bids"][0] == {"price": 100.0, "amount": 2.0}
 
 
+def test_bybit_orderbook_sorts_full_depth_before_truncation():
+    bids = [[str(price), "1"] for price in range(100, 125)]
+    asks = [[str(price), "1"] for price in range(130, 105, -1)]
+    book = parse_orderbook("BTCUSDT", {"b": bids, "a": asks})
+    assert book["bids"][0]["price"] == 124.0
+    assert book["asks"][0]["price"] == 106.0
+    assert len(book["bids"]) == len(book["asks"]) == 20
+
+
 def test_bybit_closed_candles_exclude_current_and_sort_oldest_first():
     result = {"list": [
         ["600000", "11", "13", "10", "12", "110", "1300"],

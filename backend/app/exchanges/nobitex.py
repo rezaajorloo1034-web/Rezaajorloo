@@ -52,8 +52,8 @@ async def get_orderbook(symbol: str) -> dict[str, Any]:
         "symbol": clean_symbol,
         "currency_note": "قیمت دفتر سفارش بازارهای IRT از ریال به تومان تبدیل شده است.",
         "last_price": last_price,
-        "asks": asks[:20],
-        "bids": bids[:20],
+        "asks": sorted(asks, key=lambda level: level["price"])[:20],
+        "bids": sorted(bids, key=lambda level: level["price"], reverse=True)[:20],
         "updated_at": payload.get("lastUpdate"),
         "source": url,
     }
@@ -101,8 +101,8 @@ async def get_all_orderbooks() -> dict[str, dict[str, Any]]:
             "symbol": symbol.upper(),
             "currency_note": "قیمت دفتر سفارش بازارهای IRT از ریال به تومان تبدیل شده است.",
             "last_price": None,
-            "asks": asks[:20],
-            "bids": bids[:20],
+            "asks": sorted(asks, key=lambda level: level["price"])[:20],
+            "bids": sorted(bids, key=lambda level: level["price"], reverse=True)[:20],
             "updated_at": raw.get("lastUpdate"),
             "source": url,
         }

@@ -23,6 +23,16 @@ def test_analyze_orderbook_calculates_spread_volume_and_notional_pressure():
     assert result["trade_signal"] is None
 
 
+def test_analyze_orderbook_finds_best_prices_even_when_raw_levels_are_unsorted():
+    # Put the actual best levels beyond the first ten raw entries.
+    bids = [{"price": price, "amount": 1} for price in range(1, 26)]
+    asks = [{"price": price, "amount": 1} for price in range(50, 25, -1)]
+    result = analyze_orderbook({"symbol": "TEST", "bids": bids, "asks": asks})
+    assert result["best_bid"] == 25
+    assert result["best_ask"] == 26
+    assert result["spread_percent"] < 4
+
+
 def test_analyze_orderbook_rejects_missing_side():
     result = analyze_orderbook({"symbol": "BTCIRT", "bids": [], "asks": []})
     assert result["status"] == "insufficient_data"
