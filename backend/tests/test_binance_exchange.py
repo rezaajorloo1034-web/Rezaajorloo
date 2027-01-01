@@ -58,3 +58,15 @@ def test_binance_scanner_route_is_read_only_and_spot_only():
     route = schema["paths"]["/scan/binance/opportunities"]["get"]
     assert "Binance Spot" in route["description"]
     assert "limit" in {item["name"] for item in route["parameters"]}
+
+
+def test_gold_backed_paxg_is_included_even_outside_top_volume_limit():
+    info = {"symbols": [
+        {"symbol": "BTCUSDT", "baseAsset": "BTC", "quoteAsset": "USDT", "status": "TRADING", "isSpotTradingAllowed": True},
+        {"symbol": "PAXGUSDT", "baseAsset": "PAXG", "quoteAsset": "USDT", "status": "TRADING", "isSpotTradingAllowed": True},
+    ]}
+    tickers = [
+        {"symbol": "BTCUSDT", "quoteVolume": "1000", "lastPrice": "100"},
+        {"symbol": "PAXGUSDT", "quoteVolume": "1", "lastPrice": "2000"},
+    ]
+    assert eligible_usdt_spot_symbols(info, tickers, 1) == ["BTCUSDT", "PAXGUSDT"]
