@@ -68,6 +68,19 @@ def test_auto_paper_entry_requires_strict_confirmation(monkeypatch):
     assert account["positions"] == {}
 
 
+def test_auto_paper_entry_does_not_require_persistent_orderbook_pressure(monkeypatch):
+    _isolated_account(monkeypatch)
+    monkeypatch.setattr(main, "_paper_storage_is_durable", lambda: True)
+    candidate = _candidate()
+    candidate["orderbook_pressure"] = "balanced"
+    candidate["pressure_persistence"] = {
+        "persistent_buy_pressure": False,
+        "consecutive_buy_scans": 0,
+    }
+
+    assert main._paper_candidate_entry_block_reason(candidate) is None
+
+
 def test_auto_paper_entry_rechecks_market_and_applies_risk_limits(monkeypatch):
     account = _isolated_account(monkeypatch)
 
