@@ -1,6 +1,7 @@
 import asyncio
 import os
 import math
+import logging
 import threading
 import hmac
 import httpx
@@ -20,6 +21,9 @@ from .exchanges.nobitex import get_orderbook as get_nobitex_orderbook, get_all_o
 from .exchanges.ramzinex import get_pairs as get_ramzinex_pairs, get_orderbook as get_ramzinex_orderbook, ExchangeDataError as RamzinexDataError
 from .diagnostics import router as diagnostics_router
 from .macro import get_usd_market_context
+
+logger = logging.getLogger("hamrah_trader.paper")
+
 
 class UTF8JSONResponse(JSONResponse):
     """JSON response with an explicit UTF-8 charset for clients that mis-detect JSON encoding."""
@@ -1926,6 +1930,15 @@ async def _automatic_scan_cycle() -> None:
             "scan_errors_by_quote": errors,
             "note": "هر دو بازار IRT و USDT پایش می‌شوند؛ ورود خودکار آزمایشی فعلاً فقط برای جفت‌های IRT مجاز است.",
         }
+        scan_number = PAPER_AUTO_SCAN_STATE["scan_count"]
+        if scan_number == 1 or scan_number % 5 == 0 or opened or errors:
+            logger.info(
+                "paper_scan_diagnostics scan=%s markets=%s entries=%s errors=%s",
+                scan_number,
+                quote_summaries,
+                entry_diagnostics,
+                errors,
+            )
 
 
 async def _paper_auto_scan_loop():
