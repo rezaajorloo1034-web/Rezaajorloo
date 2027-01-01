@@ -24,6 +24,7 @@ from .diagnostics import router as diagnostics_router
 from .macro import get_usd_market_context
 
 logger = logging.getLogger("hamrah_trader.paper")
+logger.setLevel(logging.INFO)  # Ensure application scan diagnostics are emitted under Uvicorn.
 
 
 class UTF8JSONResponse(JSONResponse):
