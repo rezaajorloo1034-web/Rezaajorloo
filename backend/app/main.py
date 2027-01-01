@@ -1406,11 +1406,18 @@ async def _paper_monitor_loop():
 @app.on_event("startup")
 async def start_paper_monitor():
     global PAPER_MONITOR_TASK, PAPER_AUTO_SCAN_TASK
+    logger.warning("paper_background_startup_begin")
     _initialize_paper_storage()
     if PAPER_MONITOR_TASK is None or PAPER_MONITOR_TASK.done():
         PAPER_MONITOR_TASK = asyncio.create_task(_paper_monitor_loop())
     if PAPER_AUTO_SCAN_TASK is None or PAPER_AUTO_SCAN_TASK.done():
         PAPER_AUTO_SCAN_TASK = asyncio.create_task(_paper_auto_scan_loop())
+    logger.warning(
+        "paper_background_tasks_created scan_task_present=%s scan_task_done=%s monitor_task_present=%s",
+        PAPER_AUTO_SCAN_TASK is not None,
+        PAPER_AUTO_SCAN_TASK.done() if PAPER_AUTO_SCAN_TASK is not None else True,
+        PAPER_MONITOR_TASK is not None,
+    )
     global PAPER_HEALTH_TASK
     if PAPER_HEALTH_TASK is None or PAPER_HEALTH_TASK.done():
         PAPER_HEALTH_TASK = asyncio.create_task(_paper_health_report_loop())
@@ -1761,6 +1768,7 @@ async def _auto_open_paper_candidate_async(item: dict[str, Any]) -> dict[str, An
 
 async def _automatic_scan_cycle() -> None:
     """Scan both IRT and USDT markets; only IRT-denominated candidates may auto-enter paper positions."""
+    logger.warning("paper_scan_cycle_entered")
     async with PAPER_AUTO_SCAN_LOCK:
         cycle_started = time.monotonic()
         PAPER_AUTO_SCAN_STATE["last_started_at"] = datetime.now(timezone.utc).isoformat()
@@ -1968,6 +1976,7 @@ async def _automatic_scan_cycle() -> None:
 
 async def _paper_auto_scan_loop():
     """Keep the scanner alive after transient cycle failures; cancellation still shuts it down."""
+    logger.warning("paper_scan_worker_loop_started interval_seconds=%s", PAPER_AUTO_SCAN_INTERVAL_SECONDS)
     while True:
         try:
             await _automatic_scan_cycle()
@@ -1977,6 +1986,7 @@ async def _paper_auto_scan_loop():
             error_text = f"scan_worker: {type(exc).__name__}: {exc}"[:300]
             PAPER_AUTO_SCAN_STATE["last_error"] = error_text
             PAPER_AUTO_SCAN_STATE["last_worker_error_at"] = datetime.now(timezone.utc).isoformat()
+            logger.exception("paper_scan_worker_cycle_failed error=%s", error_text)
             await _send_telegram_alert(
                 f"⚠️ خطای حلقه اسکن همراه‌تریدر؛ تلاش بعدی ادامه می‌یابد:\\n{error_text}"
             )
