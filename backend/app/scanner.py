@@ -577,3 +577,92 @@ def score_directional_opportunity(
     if direction == "SELL":
         return score, "multi_timeframe_watch_short", "روند نزولی در دو تایم‌فریم و فشار فروش پایدار؛ نامزد فروش آزمایشی پس از کنترل ریسک.", direction
     return score, "multi_timeframe_watch_long", "روند صعودی در دو تایم‌فریم و فشار خرید پایدار؛ نامزد خرید آزمایشی پس از کنترل ریسک.", direction
+
+
+def analyze_price_action_candles(
+    candles: list[dict[str, Any]],
+    expected_interval_seconds: int,
+) -> dict[str, Any]:
+    """Volume-independent trend analysis for decentralized FX price feeds."""
+    if len(candles) < 55:
+        return {"status": "insufficient_data", "setup": None, "bearish_setup": None}
+    try:
+        opens = [float(row["open"]) for row in candles]
+        highs = [float(row["high"]) for row in candles]
+        lows = [float(row["low"]) for row in candles]
+        closes = [float(row["close"]) for row in candles]
+        times = [int(row["time"]) for row in candles]
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return {"status": "invalid_data", "setup": None, "bearish_setup": None}
+    if expected_interval_seconds <= 0 or any(value <= 0 or not isfinite(value) for value in opens + highs + lows + closes):
+        return {"status": "invalid_data", "setup": None, "bearish_setup": None}
+    if any(high < max(open_price, close, low) or low > min(open_price, close, high)
+           for open_price, high, low, close in zip(opens, highs, lows, closes)):
+        return {"status": "invalid_data", "setup": None, "bearish_setup": None}
+    if any(b <= a or b - a != expected_interval_seconds for a, b in zip(times, times[1:])):
+        return {"status": "invalid_data", "setup": None, "bearish_setup": None}
+    ema20 = _ema(closes[-100:], 20)
+    ema50 = _ema(closes[-100:], 50)
+    rsi14 = _rsi(closes, 14)
+    true_ranges = [
+        max(highs[index] - lows[index], abs(highs[index] - closes[index - 1]), abs(lows[index] - closes[index - 1]))
+        for index in range(1, len(candles))
+    ]
+    atr14 = sum(true_ranges[-14:]) / min(14, len(true_ranges))
+    if atr14 <= 0 or rsi14 is None:
+        return {"status": "insufficient_data", "setup": None, "bearish_setup": None}
+    last_close = closes[-1]
+    change_pct = (last_close - closes[-2]) / closes[-2] * 100
+    bullish = last_close > ema20 > ema50
+    bearish = last_close < ema20 < ema50
+    long_score = (40 if bullish else 0) + (20 if 50 <= rsi14 <= 70 else 0) + (10 if change_pct > 0 else 0)
+    short_score = (40 if bearish else 0) + (20 if 30 <= rsi14 <= 50 else 0) + (10 if change_pct < 0 else 0)
+    long_setup = "watch_long" if bullish and 50 <= rsi14 <= 70 and long_score >= 60 else "no_setup"
+    short_setup = "watch_short" if bearish and 30 <= rsi14 <= 50 and short_score >= 60 else "no_setup"
+    return {
+        "status": "analyzed",
+        "candle_count": len(candles),
+        "latest_candle_time": times[-1],
+        "last_close": last_close,
+        "ema20": ema20,
+        "ema50": ema50,
+        "rsi14": rsi14,
+        "atr14": atr14,
+        "change_percent_last_candle": change_pct,
+        "technical_score": long_score,
+        "bearish_technical_score": short_score,
+        "setup": long_setup,
+        "bearish_setup": short_setup,
+        "suggested_stop_reference": last_close - 1.5 * atr14 if long_setup == "watch_long" else None,
+        "suggested_target_reference": last_close + 3.0 * atr14 if long_setup == "watch_long" else None,
+        "suggested_short_stop_reference": last_close + 1.5 * atr14 if short_setup == "watch_short" else None,
+        "suggested_short_target_reference": last_close - 3.0 * atr14 if short_setup == "watch_short" and last_close > 3.0 * atr14 else None,
+        "volume_confirmation": "not_available_for_fx_spot",
+    }
+
+
+def score_price_action_opportunity(
+    five_min: dict[str, Any],
+    fifteen_min: dict[str, Any],
+    spread_percent: float | None,
+) -> tuple[float | None, str, str, str | None]:
+    """FX direction confirmation without fabricating centralized volume or order-book data."""
+    if five_min.get("status") != "analyzed" or fifteen_min.get("status") != "analyzed":
+        return None, "technical_data_unavailable", "داده قیمت دو تایم‌فریم کافی نیست.", None
+    if not isinstance(spread_percent, (int, float)) or not isfinite(float(spread_percent)) or spread_percent < 0:
+        return None, "quote_spread_unavailable", "قیمت خرید/فروش برای محاسبه هزینه معامله در دسترس نیست.", None
+    if float(spread_percent) > 0.08:
+        return None, "spread_above_limit_watch_only", "اسپرد از سقف محافظه‌کارانه فارکس بیشتر است.", None
+    long_aligned = five_min.get("setup") == "watch_long" and fifteen_min.get("setup") == "watch_long"
+    short_aligned = five_min.get("bearish_setup") == "watch_short" and fifteen_min.get("bearish_setup") == "watch_short"
+    if long_aligned == short_aligned:
+        return None, "no_confirmed_directional_setup", "دو تایم‌فریم جهت واحد و معتبر ندارند.", None
+    direction = "BUY" if long_aligned else "SELL"
+    raw = (
+        (float(five_min.get("technical_score") or 0) + float(fifteen_min.get("technical_score") or 0)) / 2
+        if long_aligned else
+        (float(five_min.get("bearish_technical_score") or 0) + float(fifteen_min.get("bearish_technical_score") or 0)) / 2
+    )
+    score = round(max(0.0, min(100.0, raw - min(float(spread_percent) * 5, 10))), 2)
+    classification = "multi_timeframe_watch_long" if direction == "BUY" else "multi_timeframe_watch_short"
+    return score, classification, f"سیگنال {direction} در دو تایم‌فریم؛ فقط پایش آزمایشی، بدون سفارش.", direction
