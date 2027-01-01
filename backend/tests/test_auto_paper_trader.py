@@ -64,7 +64,7 @@ def test_auto_paper_entry_requires_strict_confirmation(monkeypatch):
 
     result = asyncio.run(main._auto_open_paper_candidate_async(candidate))
 
-    assert result is None
+    assert result["rejected_reason"] == "opportunity_score_below_minimum"
     assert account["positions"] == {}
 
 
@@ -109,7 +109,7 @@ def test_auto_paper_entry_blocks_recent_stop_loss_reentry(monkeypatch):
     monkeypatch.setattr(main, "get_nobitex_orderbook", should_not_fetch)
     result = asyncio.run(main._auto_open_paper_candidate_async(_candidate()))
 
-    assert result is None
+    assert result["rejected_reason"] == "symbol_stop_loss_cooldown"
     assert account["positions"] == {}
     assert main._paper_symbol_cooldown_remaining_seconds("TESTIRT") > 0
 
@@ -139,7 +139,7 @@ def test_auto_paper_entry_rejects_stale_or_thin_recheck(monkeypatch):
     monkeypatch.setattr(main, "get_nobitex_orderbook", thin_book)
     result = asyncio.run(main._auto_open_paper_candidate_async(_candidate()))
 
-    assert result is None
+    assert result["rejected_reason"] == "fresh_orderbook_depth_below_minimum"
     assert account["positions"] == {}
 
 
@@ -219,7 +219,7 @@ def test_automatic_scan_covers_irt_and_usdt_but_only_irt_can_auto_enter(monkeypa
         return report(kwargs["quote"])
 
     async def no_entry(_item):
-        return None
+        return {"rejected_reason": "test_no_entry"}
 
     async def usd_context():
         return {"trend": "sideways"}
