@@ -452,3 +452,88 @@ def test_scan_interval_waits_only_until_next_fixed_start_time(monkeypatch):
     monkeypatch.setattr(main.time, "monotonic", lambda: 130.0)
     assert main._scan_interval_sleep_seconds(100.0, 60.0) == 30.0
     assert main._scan_interval_sleep_seconds(100.0, 30.0) == 0.0
+
+
+
+def test_fresh_nobitex_usdt_entry_rechecks_executable_ask(monkeypatch):
+    async def fresh_book(symbol):
+        assert symbol == "BTCUSDT"
+        return {"symbol": symbol}
+
+    monkeypatch.setattr(main, "get_nobitex_orderbook", fresh_book)
+    monkeypatch.setattr(main, "analyze_orderbook", lambda _book: {
+        "status": "observed",
+        "best_bid": 99.9,
+        "best_ask": 100.0,
+        "spread_percent": 0.1,
+    })
+    item = {
+        "symbol": "BTCUSDT",
+        "best_ask": 100.0,
+        "technical_analysis": {"15m": {"atr14": 2.0}},
+    }
+
+    result = asyncio.run(main._fresh_nobitex_usdt_entry(item))
+    assert result["entry"] == 100.0
+    assert result["best_bid"] == 99.9
+
+
+def test_fresh_nobitex_usdt_entry_rejects_price_drift(monkeypatch):
+    async def fresh_book(_symbol):
+        return {"symbol": "BTCUSDT"}
+
+    monkeypatch.setattr(main, "get_nobitex_orderbook", fresh_book)
+    monkeypatch.setattr(main, "analyze_orderbook", lambda _book: {
+        "status": "observed",
+        "best_bid": 101.9,
+        "best_ask": 102.0,
+        "spread_percent": 0.1,
+    })
+    item = {
+        "symbol": "BTCUSDT",
+        "best_ask": 100.0,
+        "technical_analysis": {"15m": {"atr14": 2.0}},
+    }
+
+    result = asyncio.run(main._fresh_nobitex_usdt_entry(item))
+    assert result["rejected_reason"] == "usdt_fresh_price_diverged_from_signal"
+
+
+def test_global_paper_daily_gross_loss_guard_blocks_excess_risk(monkeypatch):
+    account = main.new_global_paper_account(10_000.0)
+    account["journal"].append({
+        "closed_at": datetime.now(timezone.utc).isoformat(),
+        "realized_pnl_usd": -160.0,
+    })
+    monkeypatch.setattr(main, "GLOBAL_PAPER_ACCOUNT", account)
+    monkeypatch.setattr(main, "_paper_storage_is_durable", lambda: True)
+
+    result = main._open_global_paper_trade(
+        symbol="BTCUSDT", market="nobitex_usdt_spot", side="LONG",
+        entry=100.0, stop=98.0, target=104.0, score=90.0,
+        quote_currency="USDT",
+    )
+
+    assert result["rejected_reason"] == "global_daily_loss_limit"
+    assert result["daily_realized_loss_usd"] == 160.0
+    assert account["positions"] == {}
+
+
+def test_global_paper_daily_gross_loss_guard_allows_entry_within_budget(monkeypatch):
+    account = main.new_global_paper_account(10_000.0)
+    account["journal"].append({
+        "closed_at": datetime.now(timezone.utc).isoformat(),
+        "realized_pnl_usd": -100.0,
+    })
+    monkeypatch.setattr(main, "GLOBAL_PAPER_ACCOUNT", account)
+    monkeypatch.setattr(main, "_paper_storage_is_durable", lambda: True)
+    monkeypatch.setattr(main, "_persist_global_paper_account", lambda: None)
+
+    result = main._open_global_paper_trade(
+        symbol="BTCUSDT", market="nobitex_usdt_spot", side="LONG",
+        entry=100.0, stop=98.0, target=104.0, score=90.0,
+        quote_currency="USDT",
+    )
+
+    assert result.get("trade")
+    assert len(account["positions"]) == 1
