@@ -3389,6 +3389,17 @@ async def _automatic_scan_cycle() -> None:
                 rejected[reason] = rejected.get(reason, 0) + 1
 
         PAPER_AUTO_SCAN_STATE["last_usdt_entry_diagnostics"] = usdt_entry_diagnostics
+        PAPER_AUTO_SCAN_STATE["last_global_paper_entries"] = global_entries
+        PAPER_AUTO_SCAN_STATE["last_global_paper_entry_diagnostics"] = {
+            "opened_count": len(global_entries),
+            "rejected_by_reason": global_rejections,
+            "paper_account_currency": "USD",
+            "daily_gross_loss_usd": _global_paper_daily_realized_loss_usd(),
+            "max_daily_gross_loss_usd": round(float(GLOBAL_PAPER_ACCOUNT["starting_capital_usd"]) * GLOBAL_PAPER_MAX_DAILY_LOSS_FRACTION, 2),
+            "paper_ledger_persistent": _paper_storage_is_durable(),
+            "leverage": 1,
+            "live_trading_enabled": False,
+        }
         entry_diagnostics["opened_count"] = len(opened)
         daily_summary = _paper_daily_realized_summary()
         entry_diagnostics["paper_account_risk_snapshot"] = {
