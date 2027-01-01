@@ -115,7 +115,7 @@ async def get_fx_candles(symbol: str, interval: str, outputsize: int = 100) -> l
 async def get_fx_quote(symbol: str) -> dict[str, Any]:
     if symbol not in DEFAULT_FX_SYMBOLS:
         raise ValueError("FX symbol is not in the configured allowlist.")
-    payload = await _get("/quote", {"symbol": symbol, "format": "JSON"})
+    payload = await _get("/quote", {"symbol": symbol, "format": "JSON", "timezone": "UTC"})
     try:
         price = float(payload["close"])
         bid = float(payload.get("bid") or 0)
@@ -123,12 +123,18 @@ async def get_fx_quote(symbol: str) -> dict[str, Any]:
     except (KeyError, TypeError, ValueError, OverflowError) as exc:
         raise TwelveDataError("Twelve Data quote does not contain a valid price.") from exc
     spread_percent = ((ask - bid) / ((ask + bid) / 2) * 100) if bid > 0 and ask > bid else None
+    quote_timestamp = payload.get("datetime")
+    try:
+        quote_timestamp_unix = _parse_utc_timestamp(str(quote_timestamp))
+    except (TypeError, ValueError, OverflowError):
+        quote_timestamp_unix = None
     return {
         "symbol": symbol,
         "last_price": price,
         "bid": bid if bid > 0 else None,
         "ask": ask if ask > 0 else None,
         "spread_percent": spread_percent,
-        "quote_timestamp": payload.get("datetime"),
+        "quote_timestamp": quote_timestamp,
+        "quote_timestamp_unix": quote_timestamp_unix,
         "source": "twelve_data",
     }
