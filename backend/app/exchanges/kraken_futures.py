@@ -50,7 +50,15 @@ def eligible_perpetuals(payload: dict[str, Any], limit: int = 20) -> list[str]:
         if turnover > 0 and bid > 0 and ask > bid and mark > 0:
             ranked.append((turnover, symbol))
     ranked.sort(reverse=True)
-    return [symbol for _, symbol in ranked[:max(1, min(int(limit), 30))]]
+    selected = [symbol for _, symbol in ranked[:max(1, min(int(limit), 30))]]
+    # Keep liquid precious-metal and energy perps visible even when outside the
+    # top-volume crypto universe. These are derivatives, not spot XAU/XAG prices.
+    always_watch = ("PF_XAUUSD", "PF_XAGUSD", "PF_WTIOILUSD", "PF_BRENTOILUSD")
+    available = {symbol for _, symbol in ranked}
+    for symbol in always_watch:
+        if symbol in available and symbol not in selected:
+            selected.append(symbol)
+    return selected
 
 
 def parse_orderbook(symbol: str, payload: dict[str, Any]) -> dict[str, Any]:
