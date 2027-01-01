@@ -254,15 +254,24 @@ def _record_orderbook_pressure(symbol: str, pressure: str, observed_at: int) -> 
     samples = samples[-PRESSURE_HISTORY_MAX_SAMPLES:]
     ORDERBOOK_PRESSURE_HISTORY[key] = samples
     consecutive_buy_scans = 0
+    consecutive_sell_scans = 0
     for sample in reversed(samples):
         if sample["pressure"] != "buy_side":
             break
         consecutive_buy_scans += 1
+    for sample in reversed(samples):
+        if sample["pressure"] != "sell_side":
+            break
+        consecutive_sell_scans += 1
     return {
         "sample_count": len(samples),
         "buy_side_sample_count": sum(1 for sample in samples if sample["pressure"] == "buy_side"),
+        "sell_side_sample_count": sum(1 for sample in samples if sample["pressure"] == "sell_side"),
         "consecutive_buy_scans": consecutive_buy_scans,
+        "consecutive_sell_scans": consecutive_sell_scans,
         "persistent_buy_pressure": consecutive_buy_scans >= 3,
+        "persistent_sell_pressure": consecutive_sell_scans >= 3,
+        "persistent_pressure": consecutive_buy_scans >= 3 or consecutive_sell_scans >= 3,
         "window_seconds": PRESSURE_HISTORY_WINDOW_SECONDS,
         "storage": "process_memory",
     }
