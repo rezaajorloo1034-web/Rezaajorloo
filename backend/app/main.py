@@ -1267,8 +1267,17 @@ async def scan_binance_opportunities(
 
 
 @app.get("/scan/binance/futures/opportunities")
+def _select_technical_shortlist(candidates: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    """Honor the requested analysis limit; never silently cap futures at ten."""
+    try:
+        requested = max(0, int(limit))
+    except (TypeError, ValueError, OverflowError):
+        requested = 0
+    return candidates[:min(requested, len(candidates))]
+
+
 async def scan_binance_futures_opportunities(
-    limit: int = Query(10, ge=5, le=20, description="تعداد قراردادهای دائمی USDT برتر"),
+    limit: int = Query(10, ge=5, le=30, description="تعداد قراردادهای دائمی USDT برتر"),
 ):
     """Scan Binance USD-M perpetual futures for symmetric BUY/SELL setups; no exchange orders."""
     symbols = await asyncio.wait_for(get_futures_universe(limit=min(limit * 2, 40)), timeout=15.0)
@@ -1294,7 +1303,7 @@ async def scan_binance_futures_opportunities(
         item.get("estimated_total_cost_percent", 999),
         -abs(float(item.get("notional_imbalance") or 0)),
     ))
-    shortlist = candidates[:min(limit, 10)]
+    shortlist = _select_technical_shortlist(candidates, limit)
 
     async def inspect_technical(item: dict[str, Any]):
         symbol = str(item["symbol"])
@@ -1379,7 +1388,7 @@ async def scan_binance_futures_opportunities(
 
 @app.get("/scan/bybit/futures/opportunities")
 async def scan_bybit_futures_opportunities(
-    limit: int = Query(10, ge=5, le=20, description="تعداد قراردادهای دائمی USDT برتر"),
+    limit: int = Query(10, ge=5, le=30, description="تعداد قراردادهای دائمی USDT برتر"),
 ):
     """Scan public Bybit linear USDT perpetuals for confirmed BUY/SELL setups."""
     symbols = await asyncio.wait_for(get_bybit_futures_universe(limit=min(limit * 2, 40)), timeout=15.0)
@@ -1412,7 +1421,7 @@ async def scan_bybit_futures_opportunities(
         item.get("estimated_total_cost_percent", 999),
         -abs(float(item.get("notional_imbalance") or 0)),
     ))
-    shortlist = candidates[:min(limit, 10)]
+    shortlist = _select_technical_shortlist(candidates, limit)
 
     async def inspect_technical(item: dict[str, Any]):
         symbol = str(item["symbol"])
@@ -1498,7 +1507,7 @@ async def scan_bybit_futures_opportunities(
 
 @app.get("/scan/kraken/futures/opportunities")
 async def scan_kraken_futures_opportunities(
-    limit: int = Query(10, ge=5, le=20, description="تعداد قراردادهای دائمی USD برتر"),
+    limit: int = Query(10, ge=5, le=30, description="تعداد قراردادهای دائمی USD برتر"),
 ):
     """Scan public Kraken perpetual futures for symmetric BUY/SELL setups."""
     symbols, ticker_snapshot = await asyncio.wait_for(
@@ -1595,7 +1604,7 @@ async def scan_kraken_futures_opportunities(
         item.get("estimated_total_cost_percent", 999),
         -abs(float(item.get("notional_imbalance") or 0)),
     ))
-    shortlist = candidates[:min(limit, 10)]
+    shortlist = _select_technical_shortlist(candidates, limit)
 
     async def inspect_technical(item: dict[str, Any]):
         symbol = str(item["symbol"])
@@ -1875,13 +1884,14 @@ GLOBAL_PAPER_MIN_SCORE = 80.0
 GLOBAL_PAPER_MAX_COST_PERCENT = 0.75
 
 
-def _paper_daily_realized_loss_toman(now: datetime | None = None) -> float:
-    """Conservative sum of realized losses closed on the current UTC date."""
+def _paper_daily_realized_summary(now: datetime | None = None) -> dict[str, float | int]:
+    """Return gross losses, gross profits and net realized P&L for the UTC day."""
     current = now or datetime.now(timezone.utc)
     if current.tzinfo is None:
         current = current.replace(tzinfo=timezone.utc)
     current_date = current.astimezone(timezone.utc).date()
-    loss = 0.0
+    gross_loss = gross_profit = net_pnl = 0.0
+    closed_count = 0
     for trade in PAPER_ACCOUNT["journal"]:
         closed_at = trade.get("closed_at")
         if not closed_at:
@@ -1890,11 +1900,26 @@ def _paper_daily_realized_loss_toman(now: datetime | None = None) -> float:
             closed = datetime.fromisoformat(str(closed_at).replace("Z", "+00:00"))
             if closed.tzinfo is None:
                 closed = closed.replace(tzinfo=timezone.utc)
-            if closed.astimezone(timezone.utc).date() == current_date:
-                loss += max(0.0, -float(trade.get("realized_pnl_toman", 0.0)))
+            if closed.astimezone(timezone.utc).date() != current_date:
+                continue
+            pnl = float(trade.get("realized_pnl_toman", 0.0))
+            gross_loss += max(0.0, -pnl)
+            gross_profit += max(0.0, pnl)
+            net_pnl += pnl
+            closed_count += 1
         except (TypeError, ValueError):
             continue
-    return round(loss, 2)
+    return {
+        "gross_loss_toman": round(gross_loss, 2),
+        "gross_profit_toman": round(gross_profit, 2),
+        "net_pnl_toman": round(net_pnl, 2),
+        "closed_trade_count": closed_count,
+    }
+
+
+def _paper_daily_realized_loss_toman(now: datetime | None = None) -> float:
+    """Conservative sum of realized losses closed on the current UTC date."""
+    return float(_paper_daily_realized_summary(now)["gross_loss_toman"])
 
 
 def _paper_open_risk_toman() -> float:
@@ -2079,6 +2104,57 @@ def _persist_global_paper_account():
                 "INSERT INTO global_paper_trades (trade_id, status, trade_data) VALUES (%s, %s, %s)",
                 (trade["trade_id"], trade["status"], Jsonb(trade)),
             )
+
+
+async def _fresh_global_futures_entry(item: dict[str, Any], provider: str, side: str) -> dict[str, Any]:
+    """Refresh executable futures prices immediately before opening a paper position."""
+    symbol = str(item.get("symbol") or "")
+    fetcher = {
+        "kraken": get_kraken_futures_orderbook,
+        "binance": get_futures_orderbook,
+        "bybit": get_bybit_futures_orderbook,
+    }.get(provider)
+    if fetcher is None or not symbol:
+        return {"rejected_reason": "fresh_orderbook_provider_unavailable"}
+    try:
+        book = await asyncio.wait_for(fetcher(symbol), timeout=8.0)
+        analysis = analyze_orderbook(book)
+    except Exception:
+        return {"rejected_reason": "fresh_orderbook_fetch_failed"}
+    if not isinstance(analysis, dict) or analysis.get("status") != "observed":
+        return {"rejected_reason": "fresh_orderbook_not_observed"}
+    try:
+        bid = float(analysis.get("best_bid") or 0)
+        ask = float(analysis.get("best_ask") or 0)
+        spread = float(analysis.get("spread_percent"))
+    except (TypeError, ValueError, OverflowError):
+        return {"rejected_reason": "fresh_orderbook_prices_invalid"}
+    if not (math.isfinite(bid) and math.isfinite(ask) and math.isfinite(spread) and 0 < bid < ask):
+        return {"rejected_reason": "fresh_orderbook_prices_invalid"}
+    if spread > 0.50:
+        return {"rejected_reason": "fresh_spread_above_limit"}
+    if spread + 0.20 > GLOBAL_PAPER_MAX_COST_PERCENT:
+        return {"rejected_reason": "fresh_total_cost_above_limit"}
+    entry = ask if side == "LONG" else bid
+    old_reference = float(item.get("best_ask") if side == "LONG" else item.get("best_bid") or 0)
+    atr = float((item.get("technical_analysis", {}).get("15m") or {}).get("atr14") or 0)
+    if old_reference > 0 and atr > 0 and abs(entry - old_reference) > 0.5 * atr:
+        return {"rejected_reason": "fresh_price_diverged_from_signal"}
+    contract_type = str(book.get("contract_type") or item.get("contract_type") or "linear")
+    try:
+        contract_size = float(book.get("contract_size") or item.get("contract_size") or 1.0)
+    except (TypeError, ValueError, OverflowError):
+        return {"rejected_reason": "fresh_contract_size_invalid"}
+    if not math.isfinite(contract_size) or contract_size <= 0:
+        return {"rejected_reason": "fresh_contract_size_invalid"}
+    return {
+        "entry": entry,
+        "best_bid": bid,
+        "best_ask": ask,
+        "spread_percent": spread,
+        "contract_type": contract_type,
+        "contract_size": contract_size,
+    }
 
 
 def _open_global_paper_trade(
@@ -2822,8 +2898,8 @@ async def _automatic_scan_cycle() -> None:
             try:
                 reports[quote] = await scan_nobitex_opportunities(
                     quote=quote,
-                    limit=20,
-                    candle_limit=20,
+                    limit=40,
+                    candle_limit=40,
                     countback=60,
                     max_spread_percent=0.5,
                     min_side_notional=(PAPER_AUTO_MIN_SIDE_DEPTH_TOMAN if quote == "IRT" else 0.0),
@@ -2889,20 +2965,20 @@ async def _automatic_scan_cycle() -> None:
         try:
             try:
                 futures_report = await asyncio.wait_for(
-                    scan_bybit_futures_opportunities(limit=10), timeout=75.0
+                    scan_bybit_futures_opportunities(limit=24), timeout=75.0
                 )
                 futures_provider = "bybit"
             except Exception as bybit_exc:
                 logger.warning("paper_bybit_futures_unavailable error=%s detail=%s; trying Kraken", type(bybit_exc).__name__, str(bybit_exc)[:180])
                 try:
                     futures_report = await asyncio.wait_for(
-                        scan_kraken_futures_opportunities(limit=10), timeout=75.0
+                        scan_kraken_futures_opportunities(limit=24), timeout=75.0
                     )
                     futures_provider = "kraken"
                 except Exception as kraken_exc:
                     logger.warning("paper_kraken_futures_unavailable error=%s; trying Binance USD-M", type(kraken_exc).__name__)
                     futures_report = await asyncio.wait_for(
-                        scan_binance_futures_opportunities(limit=10), timeout=75.0
+                        scan_binance_futures_opportunities(limit=24), timeout=75.0
                     )
                     futures_provider = "binance"
             PAPER_AUTO_SCAN_STATE["last_futures_scan_at"] = datetime.now(timezone.utc).isoformat()
@@ -2970,7 +3046,12 @@ async def _automatic_scan_cycle() -> None:
                     continue
                 direction = item.get("trade_direction")
                 side = "LONG" if direction == "BUY" else "SHORT"
-                entry = float(item.get("best_ask") if side == "LONG" else item.get("best_bid") or 0)
+                fresh_entry = await _fresh_global_futures_entry(item, futures_provider, side)
+                if fresh_entry.get("rejected_reason"):
+                    reason = fresh_entry["rejected_reason"]
+                    global_rejections[reason] = global_rejections.get(reason, 0) + 1
+                    continue
+                entry = float(fresh_entry["entry"])
                 atr = float((item.get("technical_analysis", {}).get("15m") or {}).get("atr14") or 0)
                 if entry <= 0 or atr <= 0:
                     global_rejections["invalid_entry_or_atr"] = global_rejections.get("invalid_entry_or_atr", 0) + 1
@@ -2983,8 +3064,7 @@ async def _automatic_scan_cycle() -> None:
                     symbol=str(item["symbol"]), market=("bybit_linear" if futures_provider == "bybit" else "kraken_futures" if futures_provider == "kraken" else "binance_usdm"), side=side,
                     entry=entry, stop=stop, target=target,
                     score=float(item["opportunity_score"]), quote_currency=str(futures_report.get("quote_currency") or "USD"),
-                    contract_type=str(item.get("contract_type") or "linear"),
-                    contract_size=float(item.get("contract_size") or 1.0),
+                    contract_type=fresh_entry["contract_type"], contract_size=fresh_entry["contract_size"],
                 )
                 if result.get("trade"):
                     global_entries.append(result["trade"])
@@ -3164,11 +3244,24 @@ async def _automatic_scan_cycle() -> None:
             rejected[reason] = rejected.get(reason, 0) + 1
 
         entry_diagnostics["opened_count"] = len(opened)
+        daily_summary = _paper_daily_realized_summary()
         entry_diagnostics["paper_account_risk_snapshot"] = {
             "cash_available_toman": round(float(PAPER_ACCOUNT.get("cash_toman", 0.0)), 2),
             "open_position_count": len(PAPER_ACCOUNT.get("positions", {})),
+            "open_positions": [
+                {
+                    "symbol": position.get("symbol"),
+                    "side": position.get("side"),
+                    "planned_loss_toman": round(float(position.get("planned_loss_toman", 0.0)), 2),
+                    "opened_at": position.get("opened_at"),
+                }
+                for position in PAPER_ACCOUNT.get("positions", {}).values()
+            ],
             "open_risk_toman": round(_paper_open_risk_toman(), 2),
             "daily_realized_loss_toman": round(_paper_daily_realized_loss_toman(), 2),
+            "daily_realized_gross_profit_toman": daily_summary["gross_profit_toman"],
+            "daily_realized_net_pnl_toman": daily_summary["net_pnl_toman"],
+            "daily_closed_trade_count": daily_summary["closed_trade_count"],
             "max_risk_per_trade_toman": settings.max_risk_per_trade_toman,
             "max_open_risk_toman": settings.max_open_risk_toman,
             "max_daily_loss_toman": settings.max_daily_loss_toman,
