@@ -28,6 +28,7 @@ from .exchanges.kraken_futures import get_universe as get_kraken_futures_univers
 from .exchanges.bybit import get_universe as get_bybit_futures_universe, get_orderbook as get_bybit_futures_orderbook, get_klines as get_bybit_futures_klines, get_mark_price as get_bybit_futures_mark_price, BybitMarketDataError
 from .global_paper import new_account as new_global_paper_account, open_position as open_global_position, close_position as close_global_position, mark_position as mark_global_position, account_snapshot as global_account_snapshot
 from .exchanges.twelvedata import DEFAULT_FX_SYMBOLS, is_configured as twelvedata_is_configured, get_fx_candles, get_fx_quote, TwelveDataError
+from .tradingview import router as tradingview_router, initialize_storage as initialize_tradingview_storage
 
 logger = logging.getLogger("hamrah_trader.paper")
 logger.setLevel(logging.INFO)  # Ensure application scan diagnostics are emitted under Uvicorn.
@@ -46,6 +47,7 @@ app = FastAPI(
 )
 
 app.include_router(diagnostics_router)
+app.include_router(tradingview_router)
 
 
 @app.get("/market/macro/usd")
@@ -2320,6 +2322,10 @@ async def start_paper_monitor():
     logger.warning("paper_background_startup_begin")
     _initialize_paper_storage()
     _initialize_global_paper_storage()
+    try:
+        logger.warning("tradingview_alert_storage_initialized=%s", initialize_tradingview_storage())
+    except Exception as exc:
+        logger.error("tradingview_alert_storage_init_failed error_type=%s", type(exc).__name__)
     if PAPER_MONITOR_TASK is None or PAPER_MONITOR_TASK.done():
         PAPER_MONITOR_TASK = asyncio.create_task(_paper_monitor_loop())
     if PAPER_AUTO_SCAN_TASK is None or PAPER_AUTO_SCAN_TASK.done():
