@@ -1027,6 +1027,11 @@ async def scan_binance_opportunities(
             spread + 0.20 + 0.10, 8
         )
         analysis["quote_currency"] = "USDT"
+        if symbol == "PAXGUSDT":
+            analysis["asset_class"] = "gold_backed_token_proxy"
+            analysis["instrument_note"] = "توکن با پشتوانه طلا؛ جایگزین مستقیم قیمت نقدی XAU/USD نیست."
+        else:
+            analysis["asset_class"] = "crypto_spot"
         return analysis
 
     book_results = await asyncio.gather(
