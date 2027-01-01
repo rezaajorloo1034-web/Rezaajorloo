@@ -2194,6 +2194,8 @@ async def paper_dashboard():
         "usd_market_context": usd_context,
         "monitor": paper_monitor_status(),
         "account": account,
+        "global_paper_account": global_account_snapshot(GLOBAL_PAPER_ACCOUNT),
+        "global_paper_recent_trades": GLOBAL_PAPER_ACCOUNT["journal"][-10:],
         "closed_trade_count": len(closed_trades),
         "realized_pnl_toman": round(realized_pnl, 2),
         "recent_closed_trades": closed_trades[-10:],
@@ -2625,7 +2627,7 @@ async def _automatic_scan_cycle() -> None:
                 if symbol not in ("EUR/USD", "GBP/USD", "XAU/USD", "XAG/USD"):
                     global_rejections["unsupported_fx_quote_currency"] = global_rejections.get("unsupported_fx_quote_currency", 0) + 1
                     continue
-                if float(item.get("opportunity_score") or 0) < GLOBAL_PAPER_MIN_SCORE:
+                if float(item.get("opportunity_score") or 0) < 65.0:
                     continue
                 quote = item.get("quote") or {}
                 bid, ask = float(quote.get("bid") or 0), float(quote.get("ask") or 0)
@@ -2830,7 +2832,9 @@ async def _automatic_scan_cycle() -> None:
             "usd_market_context": usd_context,
             "usdt_market_context": usdt_context,
             "scan_errors_by_quote": errors,
-            "note": "هر دو بازار IRT و USDT پایش می‌شوند؛ ورود خودکار آزمایشی فعلاً فقط برای جفت‌های IRT مجاز است.",
+            "binance_futures": PAPER_AUTO_SCAN_STATE.get("last_futures_scan_summary"),
+            "global_paper_entries": PAPER_AUTO_SCAN_STATE.get("last_global_paper_entry_diagnostics"),
+            "note": "بازارهای IRT و USDT نوبیتکس، قراردادهای دائمی Binance و فارکس/فلزات در صورت تنظیم کلید داده پایش می‌شوند؛ دفتر جهانی مستقل و دلاری است و فقط معاملات آزمایشی ۱× ثبت می‌کند.",
         }
         scan_number = PAPER_AUTO_SCAN_STATE["scan_count"]
         logger.warning(
@@ -2877,6 +2881,9 @@ def paper_automation_status():
         "worker_running": PAPER_AUTO_SCAN_TASK is not None and not PAPER_AUTO_SCAN_TASK.done(),
         "mode": "paper",
         "automatic_market_scanning": True,
+        "global_markets_scanned": ["Binance USD-M perpetual futures", "Twelve Data FX/metals when configured"],
+        "global_paper_ledger_currency": "USD",
+        "global_paper_ledger_persistent": _paper_storage_is_durable(),
         "automatic_paper_entries": _paper_storage_is_durable(),
         "paper_entry_block_reason": None if _paper_storage_is_durable() else "durable_postgresql_storage_required",
         "entry_policy": {
