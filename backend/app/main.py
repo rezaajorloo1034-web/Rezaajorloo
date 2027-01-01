@@ -1238,6 +1238,7 @@ PAPER_AUTO_SCAN_STATE = {
     "last_error": None,
     "scan_count": 0,
     "last_scan_summary": None,
+    "last_entry_diagnostics": None,
     "last_top_candidates": [],
     "last_auto_opened_trades": [],
     "last_usd_market_context": None,
@@ -1648,57 +1649,93 @@ def _paper_open_locked(request: PaperOpenRequest):
         "live_trading_enabled": False,
     }
 
-async def _auto_open_paper_candidate_async(item: dict[str, Any]) -> dict[str, Any] | None:
-    """Async wrapper keeps exchange I/O non-blocking before the synchronous risk-checked ledger write."""
+def _paper_candidate_entry_block_reason(item: dict[str, Any]) -> str | None:
+    """Return the first explicit reason a live-market candidate cannot become a paper trade."""
     if not _paper_storage_is_durable():
-        return None
+        return "durable_postgresql_storage_unavailable"
     if _paper_symbol_cooldown_remaining_seconds(str(item.get("symbol", ""))) > 0:
-        return None
+        return "symbol_stop_loss_cooldown"
     if item.get("classification") != "multi_timeframe_watch_long":
-        return None
+        return "no_confirmed_multi_timeframe_long_setup"
     score = item.get("opportunity_score")
-    if not isinstance(score, (int, float)) or not math.isfinite(float(score)) or float(score) < PAPER_AUTO_ENTRY_MIN_SCORE:
-        return None
-    if item.get("timeframe_alignment_status") != "within_15m_skew_limit" or item.get("entry_price_alignment_status") != "aligned":
-        return None
+    if not isinstance(score, (int, float)) or not math.isfinite(float(score)):
+        return "opportunity_score_missing_or_invalid"
+    if float(score) < PAPER_AUTO_ENTRY_MIN_SCORE:
+        return "opportunity_score_below_minimum"
+    if item.get("timeframe_alignment_status") != "within_15m_skew_limit":
+        return "timeframe_alignment_failed"
+    if item.get("entry_price_alignment_status") != "aligned":
+        return "entry_price_alignment_failed"
     persistence = item.get("pressure_persistence") or {}
-    if item.get("orderbook_pressure") != "buy_side" or persistence.get("persistent_buy_pressure") is not True or int(persistence.get("consecutive_buy_scans", 0)) < 3:
-        return None
-    if float(item.get("estimated_total_cost_percent") or float("inf")) > PAPER_AUTO_MAX_ESTIMATED_COST_PERCENT:
-        return None
+    try:
+        consecutive_buy_scans = int(persistence.get("consecutive_buy_scans", 0))
+    except (TypeError, ValueError, OverflowError):
+        consecutive_buy_scans = 0
+    if item.get("orderbook_pressure") != "buy_side" or persistence.get("persistent_buy_pressure") is not True or consecutive_buy_scans < 3:
+        return "persistent_buy_pressure_not_confirmed"
+    try:
+        estimated_cost = float(item.get("estimated_total_cost_percent"))
+    except (TypeError, ValueError, OverflowError):
+        return "estimated_total_cost_missing_or_invalid"
+    if not math.isfinite(estimated_cost) or estimated_cost > PAPER_AUTO_MAX_ESTIMATED_COST_PERCENT:
+        return "estimated_total_cost_above_maximum"
     technical = item.get("technical_analysis") or {}
     five, fifteen = technical.get("5m") or {}, technical.get("15m") or {}
     if any(frame.get("status") != "analyzed" or frame.get("setup") != "watch_long" for frame in (five, fifteen)):
-        return None
+        return "both_timeframes_not_watch_long"
     volume_ratio_15m = fifteen.get("volume_ratio_vs_20")
-    if not isinstance(volume_ratio_15m, (int, float)) or not math.isfinite(float(volume_ratio_15m)) or float(volume_ratio_15m) < 0.8:
-        return None
+    if not isinstance(volume_ratio_15m, (int, float)) or not math.isfinite(float(volume_ratio_15m)):
+        return "15m_volume_ratio_missing_or_invalid"
+    if float(volume_ratio_15m) < 0.8:
+        return "15m_volume_ratio_below_minimum"
     try:
         stop = max(float(five["suggested_stop_reference"]), float(fifteen["suggested_stop_reference"]))
         target = min(float(five["suggested_target_reference"]), float(fifteen["suggested_target_reference"]))
+        entry = float(item["best_ask"])
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return "stop_target_or_entry_missing"
+    if not all(math.isfinite(value) and value > 0 for value in (stop, target, entry)) or not stop < entry < target:
+        return "invalid_stop_target_geometry"
+    return None
+
+
+async def _auto_open_paper_candidate_async(item: dict[str, Any]) -> dict[str, Any]:
+    """Recheck a qualified candidate and return either a trade or an auditable rejection reason."""
+    block_reason = _paper_candidate_entry_block_reason(item)
+    if block_reason:
+        return {"rejected_reason": block_reason}
+    try:
+        stop = max(
+            float(item["technical_analysis"]["5m"]["suggested_stop_reference"]),
+            float(item["technical_analysis"]["15m"]["suggested_stop_reference"]),
+        )
+        target = min(
+            float(item["technical_analysis"]["5m"]["suggested_target_reference"]),
+            float(item["technical_analysis"]["15m"]["suggested_target_reference"]),
+        )
         original_entry = float(item["best_ask"])
         symbol = str(item["symbol"]).strip().upper()
     except (KeyError, TypeError, ValueError, OverflowError):
-        return None
-    if not all(math.isfinite(value) and value > 0 for value in (stop, target, original_entry)) or not stop < original_entry < target:
-        return None
+        return {"rejected_reason": "candidate_fields_changed_before_recheck"}
     try:
         fresh_book = await get_nobitex_orderbook(symbol)
-    except (NobitexDataError, ValueError):
-        return None
+    except (NobitexDataError, ValueError, httpx.HTTPError):
+        return {"rejected_reason": "fresh_orderbook_unavailable"}
     fresh = analyze_orderbook(fresh_book)
     fresh_ask = fresh.get("best_ask")
-    if fresh.get("status") != "observed" or not isinstance(fresh_ask, (int, float)):
-        return None
+    if fresh.get("status") != "observed" or not isinstance(fresh_ask, (int, float)) or not math.isfinite(float(fresh_ask)):
+        return {"rejected_reason": "fresh_orderbook_invalid"}
     fresh_total_cost = float(fresh.get("spread_percent") or float("inf")) + (2 * PAPER_FEE_PERCENT_PER_SIDE) + PAPER_SLIPPAGE_BUFFER_PERCENT_ROUND_TRIP
     if fresh_total_cost > PAPER_AUTO_MAX_ESTIMATED_COST_PERCENT:
-        return None
+        return {"rejected_reason": "fresh_total_cost_above_maximum"}
     if float(fresh.get("min_side_notional_top10") or 0) < PAPER_AUTO_MIN_SIDE_DEPTH_TOMAN:
-        return None
+        return {"rejected_reason": "fresh_orderbook_depth_below_minimum"}
     drift = abs(float(fresh_ask) - original_entry) / original_entry * 100.0
     entry = float(fresh_ask)
-    if drift > PAPER_AUTO_MAX_ENTRY_DRIFT_PERCENT or not stop < entry < target:
-        return None
+    if drift > PAPER_AUTO_MAX_ENTRY_DRIFT_PERCENT:
+        return {"rejected_reason": "fresh_entry_price_drift_above_maximum"}
+    if not stop < entry < target:
+        return {"rejected_reason": "fresh_price_outside_stop_target"}
     try:
         with PAPER_ACCOUNT_LOCK:
             result = _paper_open_locked(PaperOpenRequest(symbol=symbol, entry=entry, stop=stop, target=target))
@@ -1706,11 +1743,14 @@ async def _auto_open_paper_candidate_async(item: dict[str, Any]) -> dict[str, An
             "trade": result["trade"],
             "entry_recheck_drift_percent": round(drift, 5),
             "classification": item.get("classification"),
-            "opportunity_score": score,
+            "opportunity_score": item.get("opportunity_score"),
             "live_trading_enabled": False,
         }
-    except HTTPException:
-        return None
+    except HTTPException as exc:
+        return {
+            "rejected_reason": "paper_risk_or_ledger_rejected",
+            "rejection_status_code": exc.status_code,
+        }
 
 
 async def _automatic_scan_cycle() -> None:
@@ -1754,11 +1794,34 @@ async def _automatic_scan_cycle() -> None:
         PAPER_AUTO_SCAN_STATE["last_usdt_market_context"] = usdt_context
 
         opened = []
+        irt_candidates = (irt_report or {}).get("results", [])
+        entry_diagnostics = {
+            "candidate_count": len(irt_candidates),
+            "precheck_eligible_count": 0,
+            "fresh_orderbook_recheck_attempt_count": 0,
+            "opened_count": 0,
+            "rejected_by_reason": {},
+            "automatic_entries_enabled": _paper_storage_is_durable(),
+            "storage_mode": _storage_description(),
+            "live_trading_enabled": False,
+        }
+        if irt_report is None:
+            entry_diagnostics["rejected_by_reason"]["irt_market_scan_unavailable"] = 1
+        elif not irt_candidates:
+            entry_diagnostics["rejected_by_reason"]["no_irt_candidates_from_orderbook_scan"] = 1
+
         # Deliberately restrict automatic paper entries to IRT pairs. USDT-quoted
         # symbols need a separately validated USDT-to-toman valuation path first.
-        for item in (irt_report or {}).get("results", []):
+        for item in irt_candidates:
+            block_reason = _paper_candidate_entry_block_reason(item)
+            if block_reason:
+                rejected = entry_diagnostics["rejected_by_reason"]
+                rejected[block_reason] = rejected.get(block_reason, 0) + 1
+                continue
+            entry_diagnostics["precheck_eligible_count"] += 1
+            entry_diagnostics["fresh_orderbook_recheck_attempt_count"] += 1
             result = await _auto_open_paper_candidate_async(item)
-            if result:
+            if result.get("trade"):
                 opened.append(result)
                 trade = result["trade"]
                 await _send_telegram_alert(
@@ -1773,6 +1836,12 @@ async def _automatic_scan_cycle() -> None:
                     "⚠️ این معامله فقط آزمایشی است و سفارش واقعی ارسال نشده است."
                 )
                 break
+            rejected = entry_diagnostics["rejected_by_reason"]
+            reason = result.get("rejected_reason", "unknown_post_signal_rejection")
+            rejected[reason] = rejected.get(reason, 0) + 1
+
+        entry_diagnostics["opened_count"] = len(opened)
+        PAPER_AUTO_SCAN_STATE["last_entry_diagnostics"] = entry_diagnostics
 
         all_results = []
         for quote, report in reports.items():
@@ -1851,6 +1920,7 @@ async def _automatic_scan_cycle() -> None:
             "technical_analysis_count": _sum_report_field("technical_analysis_count"),
             "confirmed_multi_timeframe_watch_count": _sum_report_field("confirmed_multi_timeframe_watch_count"),
             "auto_opened_count": len(opened),
+            "entry_diagnostics": entry_diagnostics,
             "usd_market_context": usd_context,
             "usdt_market_context": usdt_context,
             "scan_errors_by_quote": errors,
