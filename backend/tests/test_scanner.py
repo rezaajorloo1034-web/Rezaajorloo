@@ -325,7 +325,7 @@ def test_analyze_candles_applies_ten_percent_risk_safety_buffer():
 def test_sell_side_pressure_is_a_hard_veto_for_bullish_confirmation():
     from app.scanner import score_opportunity
 
-    bullish = {"status": "analyzed", "setup": "watch_long", "technical_score": 90}
+    bullish = {"status": "analyzed", "setup": "watch_long", "technical_score": 90, "volume_ratio_vs_20": 1.0}
     score, classification, _ = score_opportunity(bullish, bullish, "sell_side", 0.6)
     assert score is not None
     assert classification == "orderbook_conflict_watch_only"
