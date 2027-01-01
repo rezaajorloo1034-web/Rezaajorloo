@@ -1,5 +1,5 @@
 import asyncio
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
 
@@ -196,6 +196,7 @@ def test_telegram_alert_is_safely_disabled_without_configuration(monkeypatch):
 
 def test_automatic_scan_covers_irt_and_usdt_but_only_irt_can_auto_enter(monkeypatch):
     calls = []
+    scan_parameters = []
 
     def report(quote):
         return {
@@ -216,6 +217,7 @@ def test_automatic_scan_covers_irt_and_usdt_but_only_irt_can_auto_enter(monkeypa
 
     async def fake_scan(**kwargs):
         calls.append(kwargs["quote"])
+        scan_parameters.append((kwargs["limit"], kwargs["candle_limit"]))
         return report(kwargs["quote"])
 
     async def no_entry(_item):
@@ -240,6 +242,7 @@ def test_automatic_scan_covers_irt_and_usdt_but_only_irt_can_auto_enter(monkeypa
     asyncio.run(main._automatic_scan_cycle())
 
     assert calls == ["IRT", "USDT"]
+    assert scan_parameters == [(40, 40), (40, 40)]
     summary = main.PAPER_AUTO_SCAN_STATE["last_scan_summary"]
     assert set(summary["markets_scanned_by_quote"]) == {"IRT", "USDT"}
     assert summary["markets_scanned_by_quote"]["IRT"]["automatic_paper_entries_enabled"] is True
@@ -363,3 +366,89 @@ def test_global_paper_close_rolls_back_memory_when_database_persist_fails(monkey
     assert account["cash_usd"] == original_cash
     assert account["positions"][trade["trade_id"]] == original_trade
     assert account["journal"] == []
+
+
+
+def test_futures_technical_shortlist_honors_requested_limit():
+    candidates = [{"symbol": f"PAIR{i}"} for i in range(24)]
+    selected = main._select_technical_shortlist(candidates, 24)
+    assert len(selected) == 24
+    assert selected[-1]["symbol"] == "PAIR23"
+    assert len(main._select_technical_shortlist(candidates, 10)) == 10
+
+
+def test_global_futures_entry_refreshes_book_and_preserves_inverse_contract_metadata(monkeypatch):
+    calls = []
+
+    async def fresh_book(symbol):
+        calls.append(symbol)
+        return {"symbol": symbol, "contract_type": "inverse", "contract_size": 100.0}
+
+    monkeypatch.setattr(main, "get_kraken_futures_orderbook", fresh_book)
+    monkeypatch.setattr(main, "analyze_orderbook", lambda _book: {
+        "status": "observed",
+        "best_bid": 100.0,
+        "best_ask": 100.1,
+        "spread_percent": 0.1,
+    })
+    item = {
+        "symbol": "PF_XBTUSD",
+        "best_bid": 99.9,
+        "best_ask": 100.0,
+        "technical_analysis": {"15m": {"atr14": 2.0}},
+        "contract_type": "linear",
+        "contract_size": 1.0,
+    }
+
+    result = asyncio.run(main._fresh_global_futures_entry(item, "kraken", "LONG"))
+
+    assert calls == ["PF_XBTUSD"]
+    assert result["entry"] == 100.1
+    assert result["contract_type"] == "inverse"
+    assert result["contract_size"] == 100.0
+
+
+def test_global_futures_entry_rejects_price_that_drifted_from_signal(monkeypatch):
+    async def fresh_book(_symbol):
+        return {"symbol": "PF_XBTUSD", "contract_type": "linear", "contract_size": 1.0}
+
+    monkeypatch.setattr(main, "get_kraken_futures_orderbook", fresh_book)
+    monkeypatch.setattr(main, "analyze_orderbook", lambda _book: {
+        "status": "observed",
+        "best_bid": 101.9,
+        "best_ask": 102.0,
+        "spread_percent": 0.1,
+    })
+    item = {
+        "symbol": "PF_XBTUSD",
+        "best_bid": 99.9,
+        "best_ask": 100.0,
+        "technical_analysis": {"15m": {"atr14": 2.0}},
+    }
+
+    result = asyncio.run(main._fresh_global_futures_entry(item, "kraken", "LONG"))
+    assert result["rejected_reason"] == "fresh_price_diverged_from_signal"
+
+
+def test_daily_realized_summary_separates_gross_loss_from_net_pnl(monkeypatch):
+    monkeypatch.setattr(main, "PAPER_ACCOUNT", {"journal": [
+        {"closed_at": "2027-01-01T08:00:00+00:00", "realized_pnl_toman": -200.0},
+        {"closed_at": "2027-01-01T09:00:00+00:00", "realized_pnl_toman": 150.0},
+        {"closed_at": "2026-12-31T23:59:00+00:00", "realized_pnl_toman": -900.0},
+    ]})
+    now = datetime(2027, 1, 1, 12, 0, tzinfo=timezone.utc)
+    summary = main._paper_daily_realized_summary(now)
+
+    assert summary == {
+        "gross_loss_toman": 200.0,
+        "gross_profit_toman": 150.0,
+        "net_pnl_toman": -50.0,
+        "closed_trade_count": 2,
+    }
+
+
+
+def test_scan_interval_waits_only_until_next_fixed_start_time(monkeypatch):
+    monkeypatch.setattr(main.time, "monotonic", lambda: 130.0)
+    assert main._scan_interval_sleep_seconds(100.0, 60.0) == 30.0
+    assert main._scan_interval_sleep_seconds(100.0, 30.0) == 0.0
