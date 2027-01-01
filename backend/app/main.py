@@ -19,6 +19,7 @@ from .scanner import analyze_orderbook, analyze_candles, score_opportunity, chec
 from .exchanges.nobitex import get_orderbook as get_nobitex_orderbook, get_all_orderbooks as get_all_nobitex_orderbooks, get_ohlc_history as get_nobitex_ohlc_history, ExchangeDataError as NobitexDataError
 from .exchanges.ramzinex import get_pairs as get_ramzinex_pairs, get_orderbook as get_ramzinex_orderbook, ExchangeDataError as RamzinexDataError
 from .diagnostics import router as diagnostics_router
+from .macro import get_usd_market_context
 
 class UTF8JSONResponse(JSONResponse):
     """JSON response with an explicit UTF-8 charset for clients that mis-detect JSON encoding."""
@@ -33,6 +34,12 @@ app = FastAPI(
 )
 
 app.include_router(diagnostics_router)
+
+
+@app.get("/market/macro/usd")
+async def usd_market_context():
+    """Read-only Tehran free-market USD direction; no exchange orders."""
+    return await get_usd_market_context()
 
 # A 5m feed is considered stale after two missed closes; a 15m feed after one.
 # Timeframes are evaluated on their own latest CLOSED candle, not forced back
@@ -1022,6 +1029,7 @@ PAPER_AUTO_SCAN_STATE = {
     "last_scan_summary": None,
     "last_top_candidates": [],
     "last_auto_opened_trades": [],
+    "last_usd_market_context": None,
 }
 PAPER_AUTO_SCAN_TASK = None
 PAPER_AUTO_SCAN_LOCK = asyncio.Lock()
@@ -1240,8 +1248,9 @@ async def paper_notifications_test():
 
 
 @app.get("/paper/dashboard")
-def paper_dashboard():
+async def paper_dashboard():
     """Single read-only endpoint for the complete current paper-trading situation."""
+    usd_context = await get_usd_market_context()
     account = paper_account()
     journal = paper_journal()
     closed_trades = journal.get("trades", [])
@@ -1250,6 +1259,7 @@ def paper_dashboard():
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "mode": "paper",
         "automation": paper_automation_status(),
+        "usd_market_context": usd_context,
         "monitor": paper_monitor_status(),
         "account": account,
         "closed_trade_count": len(closed_trades),
@@ -1453,6 +1463,8 @@ async def _automatic_scan_cycle() -> None:
                 slippage_buffer_percent=PAPER_SLIPPAGE_BUFFER_PERCENT_ROUND_TRIP,
                 view="full",
             )
+            usd_context = await get_usd_market_context()
+            PAPER_AUTO_SCAN_STATE["last_usd_market_context"] = usd_context
             opened = []
             # One new paper entry maximum per cycle; remaining candidates are re-evaluated next cycle.
             for item in report.get("results", []):
@@ -1487,6 +1499,7 @@ async def _automatic_scan_cycle() -> None:
                     "consecutive_buy_scans": (item.get("pressure_persistence") or {}).get("consecutive_buy_scans", 0),
                     "timeframe_alignment_status": item.get("timeframe_alignment_status"),
                     "entry_price_alignment_status": item.get("entry_price_alignment_status"),
+                    "usd_market_trend": (PAPER_AUTO_SCAN_STATE.get("last_usd_market_context") or {}).get("trend", "unknown"),
                 }
                 for item in report.get("results", [])[:10]
             ]
@@ -1498,6 +1511,7 @@ async def _automatic_scan_cycle() -> None:
                 "confirmed_multi_timeframe_watch_count": report.get("confirmed_multi_timeframe_watch_count"),
                 "technical_classification_counts": report.get("technical_classification_counts"),
                 "auto_opened_count": len(opened),
+                "usd_market_context": usd_context,
             }
         except Exception as exc:
             error_text = str(exc)[:300]
