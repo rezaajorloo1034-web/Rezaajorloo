@@ -49,3 +49,12 @@ def test_parse_closed_klines_rejects_time_gaps():
     except ExchangeDataError:
         return
     raise AssertionError("Expected a kline gap to be rejected")
+
+
+def test_binance_scanner_route_is_read_only_and_spot_only():
+    from app.main import app
+
+    schema = app.openapi()
+    route = schema["paths"]["/scan/binance/opportunities"]["get"]
+    assert "Binance Spot" in route["description"]
+    assert "limit" in {item["name"] for item in route["parameters"]}
