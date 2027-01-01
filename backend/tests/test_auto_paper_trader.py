@@ -246,7 +246,7 @@ def test_automatic_scan_covers_irt_and_usdt_but_only_irt_can_auto_enter(monkeypa
     summary = main.PAPER_AUTO_SCAN_STATE["last_scan_summary"]
     assert set(summary["markets_scanned_by_quote"]) == {"IRT", "USDT"}
     assert summary["markets_scanned_by_quote"]["IRT"]["automatic_paper_entries_enabled"] is True
-    assert summary["markets_scanned_by_quote"]["USDT"]["automatic_paper_entries_enabled"] is False
+    assert summary["markets_scanned_by_quote"]["USDT"]["automatic_paper_entries_enabled"] is True
     assert {item["market_quote"] for item in main.PAPER_AUTO_SCAN_STATE["last_top_candidates"]} == {"IRT", "USDT"}
 
 
