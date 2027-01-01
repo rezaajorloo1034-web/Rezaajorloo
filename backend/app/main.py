@@ -2871,14 +2871,22 @@ async def _automatic_scan_cycle() -> None:
                 "results": futures_report.get("results", []),
                 "scanned_at": datetime.now(timezone.utc).isoformat(),
             }
+            futures_classification_counts: dict[str, int] = {}
+            for scanned_item in futures_report.get("results", []):
+                classification = str(scanned_item.get("classification") or "unclassified")
+                futures_classification_counts[classification] = futures_classification_counts.get(classification, 0) + 1
             logger.warning(
-                "paper_global_futures_scan_completed provider=%s observed=%s candidates=%s technical=%s buy=%s sell=%s errors=%s",
+                "paper_global_futures_scan_completed provider=%s observed=%s candidates=%s technical=%s buy=%s sell=%s errors=%s classifications=%s",
                 futures_provider, futures_report.get("observed_market_count"), futures_report.get("orderbook_candidate_count"),
                 futures_report.get("technical_analysis_count"), futures_report.get("buy_watch_count"),
                 futures_report.get("sell_watch_count"), futures_report.get("request_error_count"),
+                futures_classification_counts,
             )
             for item in futures_report.get("results", []):
-                if item.get("classification") not in ("multi_timeframe_watch_long", "multi_timeframe_watch_short"):
+                classification = str(item.get("classification") or "unclassified")
+                if classification not in ("multi_timeframe_watch_long", "multi_timeframe_watch_short"):
+                    reason = f"{futures_provider}_classification_{classification}"
+                    global_rejections[reason] = global_rejections.get(reason, 0) + 1
                     continue
                 if float(item.get("opportunity_score") or 0) < GLOBAL_PAPER_MIN_SCORE:
                     global_rejections["score_below_minimum"] = global_rejections.get("score_below_minimum", 0) + 1
@@ -3187,12 +3195,21 @@ async def _paper_forex_scan_loop():
             }
             PAPER_AUTO_SCAN_STATE["last_forex_scan_at"] = datetime.now(timezone.utc).isoformat()
             PAPER_AUTO_SCAN_STATE["last_forex_scan_error"] = None
+            forex_classification_counts: dict[str, int] = {}
+            forex_status_counts: dict[str, int] = {}
+            for scanned_item in forex_report.get("results", []):
+                classification = str(scanned_item.get("classification") or "unclassified")
+                status = str(scanned_item.get("status") or "unclassified")
+                forex_classification_counts[classification] = forex_classification_counts.get(classification, 0) + 1
+                forex_status_counts[status] = forex_status_counts.get(status, 0) + 1
             logger.warning(
-                "paper_forex_scan_completed enabled=%s symbols=%s buy=%s sell=%s",
+                "paper_forex_scan_completed enabled=%s symbols=%s buy=%s sell=%s classifications=%s statuses=%s",
                 forex_report.get("enabled", True),
                 forex_report.get("symbols_scanned", 0),
                 forex_report.get("buy_watch_count", 0),
                 forex_report.get("sell_watch_count", 0),
+                forex_classification_counts,
+                forex_status_counts,
             )
             await asyncio.sleep(1800)
         except asyncio.CancelledError:
