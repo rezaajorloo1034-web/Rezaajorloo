@@ -1695,7 +1695,7 @@ async def _automatic_scan_cycle() -> None:
                     candle_limit=20,
                     countback=60,
                     max_spread_percent=0.5,
-                    min_side_notional=PAPER_AUTO_MIN_SIDE_DEPTH_TOMAN,
+                    min_side_notional=(PAPER_AUTO_MIN_SIDE_DEPTH_TOMAN if quote == "IRT" else 0.0),
                     fee_percent_per_side=PAPER_FEE_PERCENT_PER_SIDE,
                     slippage_buffer_percent=PAPER_SLIPPAGE_BUFFER_PERCENT_ROUND_TRIP,
                     view="full",
