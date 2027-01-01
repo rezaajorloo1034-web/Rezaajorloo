@@ -141,6 +141,7 @@ def analyze_candles(
     slippage_buffer_percent: float = 0.1,
     expected_interval_seconds: int | None = None,
     risk_safety_factor: float = 1.0,
+    calculate_position_size: bool = True,
 ) -> dict[str, Any]:
     """Technical snapshot from chronological OHLCV candles; never emits an execution order."""
     if len(candles) < 55:
@@ -344,6 +345,37 @@ def analyze_candles(
         and isfinite(stop) and isfinite(target)
         and 0 < stop < entry_price < target
     )
+    if not calculate_position_size:
+        long_setup = setup if valid_price_order else "no_setup"
+        return {
+            "status": "analyzed",
+            "candle_count": len(candles),
+            "latest_candle_time": times[-1],
+            "latest_candle_open_time": times[-1],
+            "last_close": last_close,
+            "change_percent_last_candle": round(change_pct, 5),
+            "ema20": round(ema20, 8),
+            "ema50": round(ema50, 8),
+            "rsi14": round(rsi14, 4) if rsi14 is not None else None,
+            "atr14": round(atr14, 8) if atr14 is not None else None,
+            "volume_ratio_vs_20": round(volume_ratio, 4) if volume_ratio is not None else None,
+            "volume_diagnostics": volume_diagnostics,
+            "technical_score": score,
+            "setup": long_setup,
+            "bearish_setup": bearish_setup,
+            "bearish_technical_score": bearish_score,
+            "bearish_reasons": bearish_reasons,
+            "entry_reference": round(entry_price, 8) if long_setup == "watch_long" else None,
+            "suggested_stop_reference": round(stop, 8) if long_setup == "watch_long" else None,
+            "suggested_target_reference": round(target, 8) if long_setup == "watch_long" else None,
+            "suggested_short_stop_reference": round(short_stop, 8) if bearish_setup == "watch_short" and short_stop is not None else None,
+            "suggested_short_target_reference": round(short_target, 8) if bearish_setup == "watch_short" and short_target is not None else None,
+            "position_sizing_status": "not_calculated",
+            "position_sizing_skipped_reason": "market_scan_only",
+            "reasons": reasons,
+            "trade_signal": None,
+            "message": "تحلیل تکنیکال بدون محاسبه اندازه موقعیت؛ اندازه موقعیت باید در موتور ریسکِ ارز مبنا محاسبه شود.",
+        }
     if not valid_price_order:
         return {
             "status": "invalid_data",
