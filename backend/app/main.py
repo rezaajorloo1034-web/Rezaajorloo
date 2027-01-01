@@ -1679,84 +1679,134 @@ async def _auto_open_paper_candidate_async(item: dict[str, Any]) -> dict[str, An
 
 
 async def _automatic_scan_cycle() -> None:
+    """Scan both IRT and USDT markets; only IRT-denominated candidates may auto-enter paper positions."""
     async with PAPER_AUTO_SCAN_LOCK:
         PAPER_AUTO_SCAN_STATE["last_started_at"] = datetime.now(timezone.utc).isoformat()
+        reports: dict[str, dict[str, Any]] = {}
+        errors: dict[str, str] = {}
+
+        # Keep each quote isolated: a temporary failure in one market must not hide
+        # opportunities or diagnostics from the other market.
+        for quote in ("IRT", "USDT"):
+            try:
+                reports[quote] = await scan_nobitex_opportunities(
+                    quote=quote,
+                    limit=20,
+                    candle_limit=20,
+                    countback=60,
+                    max_spread_percent=0.5,
+                    min_side_notional=PAPER_AUTO_MIN_SIDE_DEPTH_TOMAN,
+                    fee_percent_per_side=PAPER_FEE_PERCENT_PER_SIDE,
+                    slippage_buffer_percent=PAPER_SLIPPAGE_BUFFER_PERCENT_ROUND_TRIP,
+                    view="full",
+                )
+            except Exception as exc:
+                errors[quote] = str(exc)[:300]
+
+        irt_report = reports.get("IRT")
+        usdt_report = reports.get("USDT")
+        usd_context = None
         try:
-            report = await scan_nobitex_opportunities(
-                quote="IRT",
-                limit=20,
-                candle_limit=20,
-                countback=60,
-                max_spread_percent=0.5,
-                min_side_notional=PAPER_AUTO_MIN_SIDE_DEPTH_TOMAN,
-                fee_percent_per_side=PAPER_FEE_PERCENT_PER_SIDE,
-                slippage_buffer_percent=PAPER_SLIPPAGE_BUFFER_PERCENT_ROUND_TRIP,
-                view="full",
-            )
             usd_context = await get_usd_market_context()
             PAPER_AUTO_SCAN_STATE["last_usd_market_context"] = usd_context
-            usdt_context = report.get("usdt_market_context")
-            PAPER_AUTO_SCAN_STATE["last_usdt_market_context"] = usdt_context
-            opened = []
-            # One new paper entry maximum per cycle; remaining candidates are re-evaluated next cycle.
+        except Exception as exc:
+            errors["USD context"] = str(exc)[:300]
+
+        usdt_context = (
+            (irt_report or {}).get("usdt_market_context")
+            or (usdt_report or {}).get("usdt_market_context")
+        )
+        PAPER_AUTO_SCAN_STATE["last_usdt_market_context"] = usdt_context
+
+        opened = []
+        # Deliberately restrict automatic paper entries to IRT pairs. USDT-quoted
+        # symbols need a separately validated USDT-to-toman valuation path first.
+        for item in (irt_report or {}).get("results", []):
+            result = await _auto_open_paper_candidate_async(item)
+            if result:
+                opened.append(result)
+                trade = result["trade"]
+                await _send_telegram_alert(
+                    f"🟢 معامله آزمایشی جدید باز شد: {trade['symbol']}\\n"
+                    f"ورود: {trade['entry']:,.8g}\\n"
+                    f"حد ضرر: {trade['stop']:,.8g}\\n"
+                    f"حد سود: {trade['target']:,.8g}\\n"
+                    f"ارزش موقعیت: {trade['position_value_toman']:,.0f} تومان\\n"
+                    f"ریسک برنامه‌ریزی‌شده: {trade['planned_loss_toman']:,.0f} تومان\\n"
+                    f"امتیاز فرصت: {result.get('opportunity_score', 0):.2f}\\n"
+                    f"شناسه معامله: {trade['trade_id']}\\n"
+                    "⚠️ این معامله فقط آزمایشی است و سفارش واقعی ارسال نشده است."
+                )
+                break
+
+        all_results = []
+        for quote, report in reports.items():
             for item in report.get("results", []):
-                result = await _auto_open_paper_candidate_async(item)
-                if result:
-                    opened.append(result)
-                    trade = result["trade"]
-                    await _send_telegram_alert(
-                        f"🟢 معامله آزمایشی جدید باز شد: {trade['symbol']}\n"
-                        f"ورود: {trade['entry']:,.8g}\n"
-                        f"حد ضرر: {trade['stop']:,.8g}\n"
-                        f"حد سود: {trade['target']:,.8g}\n"
-                        f"ارزش موقعیت: {trade['position_value_toman']:,.0f} تومان\n"
-                        f"ریسک برنامه‌ریزی‌شده: {trade['planned_loss_toman']:,.0f} تومان\n"
-                        f"امتیاز فرصت: {result.get('opportunity_score', 0):.2f}\n"
-                        f"شناسه معامله: {trade['trade_id']}\n"
-                        "⚠️ این معامله فقط آزمایشی است و سفارش واقعی ارسال نشده است."
-                    )
-                    break
-            PAPER_AUTO_SCAN_STATE["scan_count"] += 1
-            PAPER_AUTO_SCAN_STATE["last_completed_at"] = datetime.now(timezone.utc).isoformat()
-            PAPER_AUTO_SCAN_STATE["last_error"] = None
-            PAPER_AUTO_SCAN_STATE["last_auto_opened_trades"] = opened
-            PAPER_AUTO_SCAN_STATE["last_top_candidates"] = [
-                {
-                    "symbol": item.get("symbol"),
-                    "price_change_24h_toman": item.get("price_change_24h_toman"),
-                    "price_change_24h_percent": item.get("price_change_24h_percent"),
-                    "trend_24h": item.get("trend_24h"),
-                    "market_momentum_24h_status": item.get("market_momentum_24h_status"),
-                    "classification": item.get("classification"),
-                    "opportunity_score": item.get("opportunity_score"),
-                    "spread_percent": item.get("spread_percent"),
-                    "estimated_total_cost_percent": item.get("estimated_total_cost_percent"),
-                    "orderbook_pressure": item.get("orderbook_pressure"),
-                    "consecutive_buy_scans": (item.get("pressure_persistence") or {}).get("consecutive_buy_scans", 0),
-                    "timeframe_alignment_status": item.get("timeframe_alignment_status"),
-                    "entry_price_alignment_status": item.get("entry_price_alignment_status"),
-                    "usd_market_trend": (PAPER_AUTO_SCAN_STATE.get("last_usd_market_context") or {}).get("trend", "unknown"),
-                    "usdt_market_trend_24h": (PAPER_AUTO_SCAN_STATE.get("last_usdt_market_context") or {}).get("trend_24h", "unknown"),
-                }
-                for item in report.get("results", [])[:10]
-            ]
-            PAPER_AUTO_SCAN_STATE["last_scan_summary"] = {
+                all_results.append({
+                    **item,
+                    "market_quote": quote,
+                    "automatic_paper_entry_enabled_for_quote": quote == "IRT",
+                })
+
+        def _sum_report_field(field: str) -> int:
+            return sum(int(report.get(field) or 0) for report in reports.values())
+
+        quote_summaries = {
+            quote: {
                 "available_market_count": report.get("available_market_count"),
                 "observed_market_count": report.get("observed_market_count"),
                 "orderbook_candidate_count": report.get("orderbook_candidate_count"),
                 "technical_analysis_count": report.get("technical_analysis_count"),
                 "confirmed_multi_timeframe_watch_count": report.get("confirmed_multi_timeframe_watch_count"),
                 "technical_classification_counts": report.get("technical_classification_counts"),
-                "auto_opened_count": len(opened),
-                "usd_market_context": usd_context,
-                "usdt_market_context": usdt_context,
+                "auto_opened_count": len(opened) if quote == "IRT" else 0,
+                "automatic_paper_entries_enabled": quote == "IRT",
             }
-        except Exception as exc:
-            error_text = str(exc)[:300]
-            if error_text != PAPER_AUTO_SCAN_STATE.get("last_error"):
-                await _send_telegram_alert(f"⚠️ خطا در اسکن خودکار بازار همراه‌تریدر:\n{error_text}")
-            PAPER_AUTO_SCAN_STATE["last_error"] = error_text
-            PAPER_AUTO_SCAN_STATE["last_completed_at"] = datetime.now(timezone.utc).isoformat()
+            for quote, report in reports.items()
+        }
+
+        PAPER_AUTO_SCAN_STATE["scan_count"] += 1
+        PAPER_AUTO_SCAN_STATE["last_completed_at"] = datetime.now(timezone.utc).isoformat()
+        error_text = "; ".join(f"{quote}: {message}" for quote, message in errors.items()) or None
+        previous_error = PAPER_AUTO_SCAN_STATE.get("last_error")
+        PAPER_AUTO_SCAN_STATE["last_error"] = error_text
+        if error_text and error_text != previous_error:
+            await _send_telegram_alert(f"⚠️ خطای پایش همراه‌تریدر:\\n{error_text}")
+        PAPER_AUTO_SCAN_STATE["last_auto_opened_trades"] = opened
+        PAPER_AUTO_SCAN_STATE["last_top_candidates"] = [
+            {
+                "symbol": item.get("symbol"),
+                "market_quote": item.get("market_quote"),
+                "price_change_24h_toman": item.get("price_change_24h_toman"),
+                "price_change_24h_percent": item.get("price_change_24h_percent"),
+                "trend_24h": item.get("trend_24h"),
+                "market_momentum_24h_status": item.get("market_momentum_24h_status"),
+                "classification": item.get("classification"),
+                "opportunity_score": item.get("opportunity_score"),
+                "spread_percent": item.get("spread_percent"),
+                "estimated_total_cost_percent": item.get("estimated_total_cost_percent"),
+                "orderbook_pressure": item.get("orderbook_pressure"),
+                "consecutive_buy_scans": (item.get("pressure_persistence") or {}).get("consecutive_buy_scans", 0),
+                "timeframe_alignment_status": item.get("timeframe_alignment_status"),
+                "entry_price_alignment_status": item.get("entry_price_alignment_status"),
+                "usd_market_trend": (usd_context or {}).get("trend", "unknown"),
+                "usdt_market_trend_24h": (usdt_context or {}).get("trend_24h", "unknown"),
+            }
+            for item in all_results[:20]
+        ]
+        PAPER_AUTO_SCAN_STATE["last_scan_summary"] = {
+            "markets_scanned_by_quote": quote_summaries,
+            "available_market_count": _sum_report_field("available_market_count"),
+            "observed_market_count": _sum_report_field("observed_market_count"),
+            "orderbook_candidate_count": _sum_report_field("orderbook_candidate_count"),
+            "technical_analysis_count": _sum_report_field("technical_analysis_count"),
+            "confirmed_multi_timeframe_watch_count": _sum_report_field("confirmed_multi_timeframe_watch_count"),
+            "auto_opened_count": len(opened),
+            "usd_market_context": usd_context,
+            "usdt_market_context": usdt_context,
+            "scan_errors_by_quote": errors,
+            "note": "هر دو بازار IRT و USDT پایش می‌شوند؛ ورود خودکار آزمایشی فعلاً فقط برای جفت‌های IRT مجاز است.",
+        }
 
 
 async def _paper_auto_scan_loop():
