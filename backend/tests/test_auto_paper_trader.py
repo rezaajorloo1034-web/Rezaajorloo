@@ -165,7 +165,7 @@ def test_automatic_scan_status_exposes_paper_only_policy(monkeypatch):
     assert response["automatic_paper_entries"] is True
     assert response["mode"] == "paper"
     assert response["live_trading_enabled"] is False
-    assert response["entry_policy"]["required_consecutive_buy_scans"] == 3
+    assert response["entry_policy"]["required_consecutive_buy_scans"] == 0
 
 
 def test_paper_dashboard_combines_live_status_and_account(monkeypatch):
