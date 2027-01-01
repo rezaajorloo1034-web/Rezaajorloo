@@ -92,6 +92,131 @@ def _telegram_notification_status() -> dict[str, Any]:
     }
 
 
+def _timestamp_age_seconds(value: Any) -> float | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return max(0.0, (datetime.now(timezone.utc) - parsed.astimezone(timezone.utc)).total_seconds())
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _paper_health_snapshot() -> dict[str, Any]:
+    """Report worker freshness and persistence readiness without mutating trading state."""
+    scan_age = _timestamp_age_seconds(PAPER_AUTO_SCAN_STATE.get("last_completed_at"))
+    monitor_age = _timestamp_age_seconds(PAPER_MONITOR_STATE.get("last_check_at"))
+    scan_task_running = PAPER_AUTO_SCAN_TASK is not None and not PAPER_AUTO_SCAN_TASK.done()
+    monitor_task_running = PAPER_MONITOR_TASK is not None and not PAPER_MONITOR_TASK.done()
+    scan_fresh_limit = max(PAPER_AUTO_SCAN_INTERVAL_SECONDS * 3, 180)
+    monitor_fresh_limit = max(PAPER_MONITOR_INTERVAL_SECONDS * 3, 45)
+    scan_fresh = scan_age is not None and scan_age <= scan_fresh_limit
+    monitor_fresh = monitor_age is not None and monitor_age <= monitor_fresh_limit
+    durable_storage_ready = _paper_storage_is_durable()
+
+    checks = {
+        "market_scan_worker_running": scan_task_running,
+        "market_scan_recent": scan_fresh,
+        "position_monitor_running": monitor_task_running,
+        "position_monitor_recent": monitor_fresh,
+        "postgres_persistence_configured": durable_storage_ready,
+        "telegram_configured": bool(TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID),
+        "live_trading_enabled": False,
+    }
+    issues = []
+    if not scan_task_running:
+        issues.append("market_scan_worker_stopped")
+    if not scan_fresh:
+        issues.append("market_scan_stale_or_not_started")
+    if not monitor_task_running:
+        issues.append("position_monitor_stopped")
+    if not monitor_fresh:
+        issues.append("position_monitor_stale_or_not_started")
+    if PAPER_AUTO_SCAN_STATE.get("last_error"):
+        issues.append("last_market_scan_failed")
+    if PAPER_MONITOR_STATE.get("last_error"):
+        issues.append("last_position_monitor_failed")
+    if not durable_storage_ready:
+        issues.append("postgres_persistence_not_ready")
+
+    return {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "status": "healthy" if not issues else "degraded",
+        "checks": checks,
+        "issues": issues,
+        "market_scan_age_seconds": round(scan_age, 1) if scan_age is not None else None,
+        "market_scan_stale_after_seconds": scan_fresh_limit,
+        "position_monitor_age_seconds": round(monitor_age, 1) if monitor_age is not None else None,
+        "position_monitor_stale_after_seconds": monitor_fresh_limit,
+        "last_market_scan_error": PAPER_AUTO_SCAN_STATE.get("last_error"),
+        "last_position_monitor_error": PAPER_MONITOR_STATE.get("last_error"),
+        "storage_mode": _storage_description(),
+        "notification": _telegram_notification_status(),
+        "live_trading_enabled": False,
+    }
+
+
+async def _paper_health_report_loop():
+    """Check operational health and send a daily Telegram summary when configured."""
+    loop = asyncio.get_running_loop()
+    last_daily_report = loop.time()
+    last_alerted_status = None
+    while True:
+        try:
+            snapshot = _paper_health_snapshot()
+            PAPER_HEALTH_STATE["last_check_at"] = snapshot["generated_at"]
+            PAPER_HEALTH_STATE["last_status"] = snapshot["status"]
+            PAPER_HEALTH_STATE["checks_count"] += 1
+
+            if snapshot["status"] == "degraded" and last_alerted_status != "degraded":
+                message = (
+                    "⚠️ وضعیت سلامت همراه‌تریدر: نیازمند بررسی\n"
+                    f"موارد: {', '.join(snapshot['issues'])}\n"
+                    f"سن آخرین اسکن: {snapshot['market_scan_age_seconds']} ثانیه\n"
+                    f"سن آخرین پایش معامله: {snapshot['position_monitor_age_seconds']} ثانیه\n"
+                    "حالت معاملات واقعی: خاموش"
+                )
+                if await _send_telegram_alert(message):
+                    PAPER_HEALTH_STATE["last_alert_at"] = datetime.now(timezone.utc).isoformat()
+                last_alerted_status = "degraded"
+            elif snapshot["status"] == "healthy":
+                last_alerted_status = "healthy"
+
+            if loop.time() - last_daily_report >= PAPER_HEALTH_DAILY_REPORT_INTERVAL_SECONDS:
+                account = paper_account()
+                journal = paper_journal()
+                closed = journal.get("trades", [])
+                realized = sum(float(item.get("realized_pnl_toman", 0.0)) for item in closed)
+                summary = PAPER_AUTO_SCAN_STATE.get("last_scan_summary") or {}
+                report = (
+                    "📊 گزارش روزانه همراه‌تریدر (Paper)\n"
+                    f"وضعیت سلامت: {snapshot['status']}\n"
+                    f"تعداد بررسی سلامت: {PAPER_HEALTH_STATE['checks_count']}\n"
+                    f"تعداد اسکن ثبت‌شده: {PAPER_AUTO_SCAN_STATE.get('scan_count', 0)}\n"
+                    f"بازارهای در دسترس در آخرین اسکن: {summary.get('available_market_count', 'نامشخص')}\n"
+                    f"بازارهای مشاهده‌شده: {summary.get('observed_market_count', 'نامشخص')}\n"
+                    f"معاملات باز: {account.get('open_position_count', len(account.get('positions', [])))}\n"
+                    f"معاملات بسته‌شده: {len(closed)}\n"
+                    f"سود/زیان تحقق‌یافته تجمعی: {realized:,.0f} تومان\n"
+                    f"موارد نیازمند بررسی: {', '.join(snapshot['issues']) or 'ندارد'}\n"
+                    f"ذخیره‌سازی: {snapshot['storage_mode']}\n"
+                    "معاملات واقعی: غیرفعال"
+                )
+                sent = await _send_telegram_alert(report)
+                PAPER_HEALTH_STATE["daily_report_delivery"] = "sent" if sent else (
+                    "awaiting_telegram_configuration" if not snapshot["checks"]["telegram_configured"] else "send_failed"
+                )
+                if sent:
+                    PAPER_HEALTH_STATE["last_daily_report_at"] = datetime.now(timezone.utc).isoformat()
+                last_daily_report = loop.time()
+        except Exception as exc:
+            # Health reporting must never terminate the trading monitor or scanner.
+            PAPER_HEALTH_STATE["last_reporting_error"] = str(exc)[:240]
+        await asyncio.sleep(PAPER_HEALTH_CHECK_INTERVAL_SECONDS)
+
+
 def require_paper_api_token(authorization: str | None = Header(default=None)):
     if not PAPER_API_TOKEN:
         raise HTTPException(
@@ -238,6 +363,15 @@ class SizingRequest(BaseModel):
 def health():
     return {"status": "ok", "mode": settings.trading_mode,
             "live_trading_enabled": False}
+
+
+@app.get("/paper/health")
+def paper_health():
+    """Read-only operational health report for the paper-trading workers."""
+    return {
+        **_paper_health_snapshot(),
+        "health_monitor": PAPER_HEALTH_STATE,
+    }
 
 @app.get("/risk/limits")
 def risk_limits():
@@ -1111,6 +1245,19 @@ PAPER_AUTO_SCAN_STATE = {
 }
 PAPER_AUTO_SCAN_TASK = None
 PAPER_AUTO_SCAN_LOCK = asyncio.Lock()
+
+# Operational health checks and one daily Telegram summary (when configured).
+PAPER_HEALTH_CHECK_INTERVAL_SECONDS = 300
+PAPER_HEALTH_DAILY_REPORT_INTERVAL_SECONDS = 86400
+PAPER_HEALTH_TASK = None
+PAPER_HEALTH_STATE = {
+    "last_check_at": None,
+    "last_status": "unknown",
+    "checks_count": 0,
+    "last_alert_at": None,
+    "last_daily_report_at": None,
+    "daily_report_delivery": "awaiting_telegram_configuration",
+}
 PAPER_AUTO_ENTRY_MIN_SCORE = 80.0
 PAPER_AUTO_MAX_ENTRY_DRIFT_PERCENT = 0.30
 PAPER_AUTO_MAX_ESTIMATED_COST_PERCENT = 1.0
@@ -1224,12 +1371,15 @@ async def start_paper_monitor():
         PAPER_MONITOR_TASK = asyncio.create_task(_paper_monitor_loop())
     if PAPER_AUTO_SCAN_TASK is None or PAPER_AUTO_SCAN_TASK.done():
         PAPER_AUTO_SCAN_TASK = asyncio.create_task(_paper_auto_scan_loop())
+    global PAPER_HEALTH_TASK
+    if PAPER_HEALTH_TASK is None or PAPER_HEALTH_TASK.done():
+        PAPER_HEALTH_TASK = asyncio.create_task(_paper_health_report_loop())
 
 
 @app.on_event("shutdown")
 async def stop_paper_monitor():
     global PAPER_MONITOR_TASK, PAPER_AUTO_SCAN_TASK
-    for task_name in ("PAPER_MONITOR_TASK", "PAPER_AUTO_SCAN_TASK"):
+    for task_name in ("PAPER_MONITOR_TASK", "PAPER_AUTO_SCAN_TASK", "PAPER_HEALTH_TASK"):
         task = globals().get(task_name)
         if task is not None:
             task.cancel()
@@ -1344,7 +1494,9 @@ async def paper_dashboard():
         "realized_pnl_toman": round(realized_pnl, 2),
         "recent_closed_trades": closed_trades[-10:],
         "live_trading_enabled": False,
-        "notification_delivery": _telegram_notification_status()
+        "notification_delivery": _telegram_notification_status(),
+        "health": _paper_health_snapshot(),
+        "health_monitor": PAPER_HEALTH_STATE,
     }
 
 
