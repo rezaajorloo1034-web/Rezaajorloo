@@ -339,3 +339,52 @@ def test_paper_close_restores_open_position_when_database_persist_fails(monkeypa
     assert account["cash_toman"] == cash_before_close
     assert account["positions"][trade_id] == original_trade
     assert account["journal"] == []
+
+
+
+def test_daily_loss_and_existing_open_risk_share_one_combined_budget(monkeypatch):
+    account = _isolated_paper_account(monkeypatch)
+    monkeypatch.setattr(
+        main,
+        "settings",
+        replace(
+            main.settings,
+            max_daily_loss_toman=600_000,
+            max_open_risk_toman=600_000,
+            max_risk_per_trade_toman=200_000,
+        ),
+    )
+
+    first = _paper_post("/paper/open", json={
+        "symbol": "BTCIRT",
+        "entry": 1_000,
+        "stop": 900,
+        "target": 1_200,
+    })
+    assert first.status_code == 200
+    existing_open_risk = sum(
+        float(position["planned_loss_toman"])
+        for position in account["positions"].values()
+    )
+    assert existing_open_risk > 0
+
+    account["journal"].append({
+        "trade_id": "loss-today",
+        "status": "closed",
+        "closed_at": datetime.now(timezone.utc).isoformat(),
+        "realized_pnl_toman": -450_000,
+    })
+
+    # Realized losses plus the full planned loss of open positions consume
+    # the same daily risk cap; the second entry must fail closed.
+    rejected = _paper_post("/paper/open", json={
+        "symbol": "ETHIRT",
+        "entry": 1_000,
+        "stop": 900,
+        "target": 1_200,
+    })
+
+    assert rejected.status_code == 400
+    assert set(account["positions"]) == {first.json()["trade"]["trade_id"]}
+    assert main._paper_daily_realized_loss_toman() + main._paper_open_risk_toman() > 600_000
+    assert rejected.json()["detail"]
