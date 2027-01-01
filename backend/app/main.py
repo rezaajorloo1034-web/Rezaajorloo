@@ -1769,7 +1769,11 @@ async def _auto_open_paper_candidate_async(item: dict[str, Any]) -> dict[str, An
 async def _automatic_scan_cycle() -> None:
     """Scan both IRT and USDT markets; only IRT-denominated candidates may auto-enter paper positions."""
     logger.warning("paper_scan_cycle_entered")
+    lock_wait_started = time.monotonic()
+    logger.warning("paper_scan_lock_waiting")
     async with PAPER_AUTO_SCAN_LOCK:
+        lock_wait_seconds = time.monotonic() - lock_wait_started
+        logger.warning("paper_scan_lock_acquired wait_seconds=%.3f", lock_wait_seconds)
         cycle_started = time.monotonic()
         PAPER_AUTO_SCAN_STATE["last_started_at"] = datetime.now(timezone.utc).isoformat()
         logger.info("paper_scan_cycle_started quotes=IRT,USDT interval_seconds=%s", PAPER_AUTO_SCAN_INTERVAL_SECONDS)
