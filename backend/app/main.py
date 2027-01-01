@@ -877,7 +877,7 @@ async def scan_nobitex_opportunities(
         item["classification_label"] = classification_label
         item["trade_signal"] = (
             item.get("trade_direction")
-            if classification in ("multi_timeframe_watch_long", "multi_timeframe_watch_short")
+            if quote == "USDT" and classification in ("multi_timeframe_watch_long", "multi_timeframe_watch_short")
             else None
         )
         return item
