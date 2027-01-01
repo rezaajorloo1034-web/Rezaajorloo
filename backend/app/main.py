@@ -3317,6 +3317,76 @@ async def _automatic_scan_cycle() -> None:
                 reason = f"paper_risk_or_ledger_rejected:{detail}"
             rejected[reason] = rejected.get(reason, 0) + 1
 
+        usdt_candidates = (usdt_report or {}).get("results", [])
+        usdt_entry_diagnostics = {
+            "candidate_count": len(usdt_candidates),
+            "confirmed_long_count": 0,
+            "precheck_eligible_count": 0,
+            "fresh_orderbook_recheck_attempt_count": 0,
+            "opened_count": 0,
+            "rejected_by_reason": {},
+            "paper_ledger_currency": "USD (USDT valued approximately 1:1)",
+            "daily_gross_loss_limit_usd": round(float(GLOBAL_PAPER_ACCOUNT["starting_capital_usd"]) * GLOBAL_PAPER_MAX_DAILY_LOSS_FRACTION, 2),
+            "live_trading_enabled": False,
+        }
+        if not _paper_storage_is_durable():
+            usdt_entry_diagnostics["rejected_by_reason"]["durable_postgresql_storage_unavailable"] = 1
+        elif opened or global_entries:
+            usdt_entry_diagnostics["rejected_by_reason"]["another_paper_entry_already_opened_this_cycle"] = 1
+        else:
+            for item in usdt_candidates:
+                classification = item.get("classification")
+                if classification == "multi_timeframe_watch_short" or item.get("trade_direction") == "SELL":
+                    rejected = usdt_entry_diagnostics["rejected_by_reason"]
+                    rejected["usdt_spot_short_not_supported"] = rejected.get("usdt_spot_short_not_supported", 0) + 1
+                    continue
+                if classification != "multi_timeframe_watch_long" or item.get("trade_direction") != "BUY":
+                    continue
+                usdt_entry_diagnostics["confirmed_long_count"] += 1
+                score = float(item.get("opportunity_score") or 0)
+                if score < GLOBAL_PAPER_MIN_SCORE:
+                    rejected = usdt_entry_diagnostics["rejected_by_reason"]
+                    rejected["score_below_minimum"] = rejected.get("score_below_minimum", 0) + 1
+                    continue
+                if float(item.get("estimated_total_cost_percent") or 999) > GLOBAL_PAPER_MAX_COST_PERCENT:
+                    rejected = usdt_entry_diagnostics["rejected_by_reason"]
+                    rejected["estimated_cost_above_maximum"] = rejected.get("estimated_cost_above_maximum", 0) + 1
+                    continue
+                usdt_entry_diagnostics["precheck_eligible_count"] += 1
+                usdt_entry_diagnostics["fresh_orderbook_recheck_attempt_count"] += 1
+                fresh = await _fresh_nobitex_usdt_entry(item)
+                if fresh.get("rejected_reason"):
+                    reason = fresh["rejected_reason"]
+                    rejected = usdt_entry_diagnostics["rejected_by_reason"]
+                    rejected[reason] = rejected.get(reason, 0) + 1
+                    continue
+                entry = float(fresh["entry"])
+                atr = float((item.get("technical_analysis", {}).get("15m") or {}).get("atr14") or 0)
+                if not (math.isfinite(entry) and entry > 0 and math.isfinite(atr) and atr > 0):
+                    rejected = usdt_entry_diagnostics["rejected_by_reason"]
+                    rejected["usdt_entry_or_atr_invalid"] = rejected.get("usdt_entry_or_atr_invalid", 0) + 1
+                    continue
+                stop, target = entry - 1.5 * atr, entry + 3.0 * atr
+                result = _open_global_paper_trade(
+                    symbol=str(item["symbol"]), market="nobitex_usdt_spot", side="LONG",
+                    entry=entry, stop=stop, target=target, score=score,
+                    quote_currency="USDT", contract_type="linear", contract_size=1.0,
+                )
+                if result.get("trade"):
+                    global_entries.append(result["trade"])
+                    usdt_entry_diagnostics["opened_count"] = 1
+                    await _send_telegram_alert(
+                        f"🟢 معامله آزمایشی USDT باز شد: {item['symbol']} LONG\\n"
+                        f"ورود: {entry:.8g} USDT | حد ضرر: {stop:.8g} | حد سود: {target:.8g}\\n"
+                        f"ارزش موقعیت: {result['trade']['notional_usd']:.2f} USD | ریسک: {result['trade']['planned_loss_usd']:.2f} USD\\n"
+                        "اسپات، اهرم ۱×؛ فرض ارزش ۱ USDT تقریباً برابر ۱ USD؛ سفارش واقعی ارسال نشده است."
+                    )
+                    break
+                reason = result.get("rejected_reason", "unknown_global_paper_rejection")
+                rejected = usdt_entry_diagnostics["rejected_by_reason"]
+                rejected[reason] = rejected.get(reason, 0) + 1
+
+        PAPER_AUTO_SCAN_STATE["last_usdt_entry_diagnostics"] = usdt_entry_diagnostics
         entry_diagnostics["opened_count"] = len(opened)
         daily_summary = _paper_daily_realized_summary()
         entry_diagnostics["paper_account_risk_snapshot"] = {
@@ -3349,7 +3419,7 @@ async def _automatic_scan_cycle() -> None:
                 all_results.append({
                     **item,
                     "market_quote": quote,
-                    "automatic_paper_entry_enabled_for_quote": quote == "IRT",
+                    "automatic_paper_entry_enabled_for_quote": quote in ("IRT", "USDT") and _paper_storage_is_durable(),
                 })
         forex_summary = PAPER_AUTO_SCAN_STATE.get("last_forex_scan_summary") or {}
         for item in forex_summary.get("results", []):
@@ -3381,8 +3451,12 @@ async def _automatic_scan_cycle() -> None:
                 "technical_analysis_count": report.get("technical_analysis_count"),
                 "confirmed_multi_timeframe_watch_count": report.get("confirmed_multi_timeframe_watch_count"),
                 "technical_classification_counts": report.get("technical_classification_counts"),
-                "auto_opened_count": len(opened) if quote == "IRT" else 0,
-                "automatic_paper_entries_enabled": quote == "IRT",
+                "auto_opened_count": (
+                    len(opened) if quote == "IRT"
+                    else sum(1 for trade in global_entries if trade.get("market") == "nobitex_usdt_spot") if quote == "USDT"
+                    else 0
+                ),
+                "automatic_paper_entries_enabled": quote in ("IRT", "USDT") and _paper_storage_is_durable(),
             }
             for quote, report in reports.items()
         }
@@ -3437,8 +3511,9 @@ async def _automatic_scan_cycle() -> None:
             "orderbook_candidate_count": _sum_report_field("orderbook_candidate_count"),
             "technical_analysis_count": _sum_report_field("technical_analysis_count"),
             "confirmed_multi_timeframe_watch_count": _sum_report_field("confirmed_multi_timeframe_watch_count"),
-            "auto_opened_count": len(opened),
+            "auto_opened_count": len(opened) + len(global_entries),
             "entry_diagnostics": entry_diagnostics,
+            "usdt_entry_diagnostics": usdt_entry_diagnostics,
             "usd_market_context": usd_context,
             "usdt_market_context": usdt_context,
             "scan_errors_by_quote": errors,
