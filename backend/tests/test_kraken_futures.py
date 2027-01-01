@@ -1,0 +1,47 @@
+from app.exchanges.kraken_futures import (
+    KrakenFuturesError,
+    eligible_perpetuals,
+    parse_closed_candles,
+    parse_mark_price,
+    parse_orderbook,
+)
+
+
+def test_universe_filters_to_active_usd_perpetuals_and_ranks_volume():
+    payload = {"result": "success", "tickers": [
+        {"tag": "perpetual", "pair": "XBT:USD", "symbol": "PF_XBTUSD", "volumeQuote": 500, "bid": 100, "ask": 101, "markPrice": 100.5},
+        {"tag": "perpetual", "pair": "ETH:USD", "symbol": "PF_ETHUSD", "volumeQuote": 200, "bid": 10, "ask": 11, "markPrice": 10.5},
+        {"tag": "month", "pair": "XBT:USD", "symbol": "FF_XBTUSD", "volumeQuote": 900, "bid": 100, "ask": 101, "markPrice": 100.5},
+        {"tag": "perpetual", "pair": "XBT:EUR", "symbol": "PF_XBTEUR", "volumeQuote": 999, "bid": 100, "ask": 101, "markPrice": 100.5},
+    ]}
+    assert eligible_perpetuals(payload, 10) == ["PF_XBTUSD", "PF_ETHUSD"]
+
+
+def test_orderbook_normalizes_kraken_futures_depth():
+    book = parse_orderbook("PF_XBTUSD", {
+        "result": "success",
+        "orderBook": {"bids": [[100, 2]], "asks": [[101, 3]]},
+    })
+    assert book["exchange"] == "kraken"
+    assert book["short_selling_supported"] is True
+    assert book["asks"][0]["price"] == 101.0
+
+
+def test_mark_price_must_match_symbol():
+    assert parse_mark_price({"ticker": {"symbol": "PF_XBTUSD", "markPrice": 123}}, "PF_XBTUSD") == 123
+    try:
+        parse_mark_price({"ticker": {"symbol": "PF_ETHUSD", "markPrice": 123}}, "PF_XBTUSD")
+    except KrakenFuturesError:
+        return
+    raise AssertionError("Expected symbol mismatch to be rejected")
+
+
+def test_closed_candles_exclude_forming_and_convert_ms_timestamp():
+    payload = {"candles": [
+        {"time": 300000, "open": "10", "high": "12", "low": "9", "close": "11", "volume": 5},
+        {"time": 600000, "open": "11", "high": "13", "low": "10", "close": "12", "volume": 6},
+    ]}
+    result = parse_closed_candles(payload, 300, now_ms=800000)
+    assert len(result) == 1
+    assert result[0]["time"] == 300
+    assert result[0]["close"] == 11.0
