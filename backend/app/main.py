@@ -1390,6 +1390,8 @@ async def scan_bybit_futures_opportunities(
         analysis = analyze_orderbook(book)
         if analysis.get("status") != "observed":
             return None
+        analysis["contract_type"] = book.get("contract_type", "linear")
+        analysis["contract_size"] = float(book.get("contract_size") or 1.0)
         analysis["estimated_total_cost_percent"] = round(
             float(analysis.get("spread_percent") or 0.0) + 0.10 + 0.10, 8
         )
@@ -2036,7 +2038,8 @@ def _persist_global_paper_account():
 
 def _open_global_paper_trade(
     *, symbol: str, market: str, side: str, entry: float, stop: float,
-    target: float, score: float, quote_currency: str
+    target: float, score: float, quote_currency: str,
+    contract_type: str = "linear", contract_size: float = 1.0
 ) -> dict[str, Any]:
     if not _paper_storage_is_durable():
         return {"rejected_reason": "durable_postgresql_storage_unavailable"}
@@ -2055,6 +2058,9 @@ def _open_global_paper_trade(
             max_open_risk_fraction=0.02,
             max_exposure_fraction=0.20,
             max_positions=5,
+            contract_type=contract_type,
+            contract_size=contract_size,
+            quote_currency=quote_currency,
         )
         if result.get("trade"):
             result["trade"]["quote_currency"] = quote_currency
@@ -2797,7 +2803,7 @@ async def _automatic_scan_cycle() -> None:
                 )
                 futures_provider = "bybit"
             except Exception as bybit_exc:
-                logger.warning("paper_bybit_futures_unavailable error=%s; trying Kraken", type(bybit_exc).__name__)
+                logger.warning("paper_bybit_futures_unavailable error=%s detail=%s; trying Kraken", type(bybit_exc).__name__, str(bybit_exc)[:180])
                 try:
                     futures_report = await asyncio.wait_for(
                         scan_kraken_futures_opportunities(limit=10), timeout=75.0
@@ -2856,6 +2862,8 @@ async def _automatic_scan_cycle() -> None:
                     symbol=str(item["symbol"]), market=("bybit_linear" if futures_provider == "bybit" else "kraken_futures" if futures_provider == "kraken" else "binance_usdm"), side=side,
                     entry=entry, stop=stop, target=target,
                     score=float(item["opportunity_score"]), quote_currency=str(futures_report.get("quote_currency") or "USD"),
+                    contract_type=str(item.get("contract_type") or "linear"),
+                    contract_size=float(item.get("contract_size") or 1.0),
                 )
                 if result.get("trade"):
                     global_entries.append(result["trade"])
