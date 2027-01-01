@@ -17,11 +17,13 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from .config import settings
 from .risk import size_position
-from .scanner import analyze_orderbook, analyze_candles, score_opportunity, check_entry_price_alignment
+from .scanner import analyze_orderbook, analyze_candles, score_opportunity, score_directional_opportunity, analyze_price_action_candles, score_price_action_opportunity, check_entry_price_alignment
 from .exchanges.nobitex import get_orderbook as get_nobitex_orderbook, get_all_orderbooks as get_all_nobitex_orderbooks, get_ohlc_history as get_nobitex_ohlc_history, ExchangeDataError as NobitexDataError
 from .exchanges.ramzinex import get_pairs as get_ramzinex_pairs, get_orderbook as get_ramzinex_orderbook, ExchangeDataError as RamzinexDataError
 from .diagnostics import router as diagnostics_router
 from .macro import get_usd_market_context
+from .exchanges.binance import get_spot_universe as get_binance_spot_universe, get_orderbook as get_binance_orderbook, get_klines as get_binance_klines, ExchangeDataError as BinanceDataError
+from .exchanges.twelvedata import DEFAULT_FX_SYMBOLS, is_configured as twelvedata_is_configured, get_fx_candles, get_fx_quote, TwelveDataError
 
 logger = logging.getLogger("hamrah_trader.paper")
 logger.setLevel(logging.INFO)  # Ensure application scan diagnostics are emitted under Uvicorn.
@@ -253,15 +255,24 @@ def _record_orderbook_pressure(symbol: str, pressure: str, observed_at: int) -> 
     samples = samples[-PRESSURE_HISTORY_MAX_SAMPLES:]
     ORDERBOOK_PRESSURE_HISTORY[key] = samples
     consecutive_buy_scans = 0
+    consecutive_sell_scans = 0
     for sample in reversed(samples):
         if sample["pressure"] != "buy_side":
             break
         consecutive_buy_scans += 1
+    for sample in reversed(samples):
+        if sample["pressure"] != "sell_side":
+            break
+        consecutive_sell_scans += 1
     return {
         "sample_count": len(samples),
         "buy_side_sample_count": sum(1 for sample in samples if sample["pressure"] == "buy_side"),
+        "sell_side_sample_count": sum(1 for sample in samples if sample["pressure"] == "sell_side"),
         "consecutive_buy_scans": consecutive_buy_scans,
+        "consecutive_sell_scans": consecutive_sell_scans,
         "persistent_buy_pressure": consecutive_buy_scans >= 3,
+        "persistent_sell_pressure": consecutive_sell_scans >= 3,
+        "persistent_pressure": consecutive_buy_scans >= 3 or consecutive_sell_scans >= 3,
         "window_seconds": PRESSURE_HISTORY_WINDOW_SECONDS,
         "storage": "process_memory",
     }
@@ -994,6 +1005,290 @@ async def scan_nobitex_opportunities(
     return response
 
 
+@app.get("/scan/binance/opportunities")
+async def scan_binance_opportunities(
+    limit: int = Query(20, ge=5, le=40, description="تعداد بازارهای برتر USDT برای غربال؛ فقط داده عمومی"),
+):
+    """Read-only Binance Spot scanner. Results are watch-only; no paper or live orders."""
+    try:
+        symbols = await get_binance_spot_universe(limit=min(limit * 2, 40))
+    except BinanceDataError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    semaphore = asyncio.Semaphore(5)
+    async def inspect_book(symbol: str):
+        async with semaphore:
+            book = await get_binance_orderbook(symbol)
+        analysis = analyze_orderbook(book)
+        if analysis.get("status") != "observed":
+            return None
+        spread = float(analysis.get("spread_percent") or 0.0)
+        analysis["estimated_total_cost_percent"] = round(
+            spread + 0.20 + 0.10, 8
+        )
+        analysis["quote_currency"] = "USDT"
+        if symbol == "PAXGUSDT":
+            analysis["asset_class"] = "gold_backed_token_proxy"
+            analysis["instrument_note"] = "توکن با پشتوانه طلا؛ جایگزین مستقیم قیمت نقدی XAU/USD نیست."
+        else:
+            analysis["asset_class"] = "crypto_spot"
+        return analysis
+
+    book_results = await asyncio.gather(
+        *(inspect_book(symbol) for symbol in symbols),
+        return_exceptions=True,
+    )
+    observed = [item for item in book_results if isinstance(item, dict)]
+    errors = sum(1 for item in book_results if isinstance(item, Exception))
+    candidates = [
+        item for item in observed
+        if float(item.get("spread_percent") or 999) <= 0.75
+    ]
+    candidates.sort(key=lambda item: (
+        item.get("estimated_total_cost_percent", 999),
+        -abs(float(item.get("notional_imbalance") or 0)),
+        -float(item.get("min_side_notional_top10") or 0),
+    ))
+    shortlist = candidates[:min(limit, 20)]
+    paxg_candidate = next((item for item in candidates if item.get("symbol") == "PAXGUSDT"), None)
+    if paxg_candidate is not None and all(item.get("symbol") != "PAXGUSDT" for item in shortlist):
+        shortlist.append(paxg_candidate)
+    technical_targets = shortlist[:min(10, len(shortlist))]
+    if paxg_candidate is not None and all(item.get("symbol") != "PAXGUSDT" for item in technical_targets):
+        technical_targets.append(paxg_candidate)
+
+    async def inspect_technical(item: dict[str, Any]):
+        symbol = str(item["symbol"])
+        async with semaphore:
+            histories = await asyncio.gather(
+                get_binance_klines(symbol, "5m", 100),
+                get_binance_klines(symbol, "15m", 100),
+                return_exceptions=True,
+            )
+        analyses = {}
+        now_ts = int(datetime.now(timezone.utc).timestamp())
+        for label, history, interval in (
+            ("5m", histories[0], 300),
+            ("15m", histories[1], 900),
+        ):
+            if isinstance(history, Exception):
+                analyses[label] = {
+                    "status": "unavailable",
+                    "trade_signal": None,
+                    "message": str(history)[:180],
+                }
+            elif len(history) < 55:
+                analyses[label] = {
+                    "status": "insufficient_data",
+                    "trade_signal": None,
+                    "candle_count": len(history),
+                    "message": "کمتر از ۵۵ کندل بسته‌شده معتبر دریافت شد.",
+                }
+            else:
+                latest_close_time = int(history[-1]["time"]) + interval
+                snapshot_age = now_ts - latest_close_time
+                max_snapshot_age = 600 if interval == 300 else 900
+                if snapshot_age < 0 or snapshot_age > max_snapshot_age:
+                    analyses[label] = {
+                        "status": "unavailable",
+                        "trade_signal": None,
+                        "latest_closed_candle_time": latest_close_time,
+                        "snapshot_age_seconds": snapshot_age,
+                        "max_snapshot_age_seconds": max_snapshot_age,
+                        "data_quality_flags": ["stale_or_future_snapshot"],
+                        "message": "آخرین کندل بسته‌شده بایننس قدیمی یا دارای زمان نامعتبر است.",
+                    }
+                    continue
+                try:
+                    analyses[label] = analyze_candles(
+                        history, expected_interval_seconds=interval
+                    )
+                    analyses[label]["latest_closed_candle_time"] = latest_close_time
+                    analyses[label]["snapshot_age_seconds"] = snapshot_age
+                    analyses[label]["max_snapshot_age_seconds"] = max_snapshot_age
+                except Exception as exc:
+                    analyses[label] = {
+                        "status": "invalid_data",
+                        "trade_signal": None,
+                        "message": str(exc)[:180],
+                    }
+        item["technical_analysis"] = analyses
+        five, fifteen = analyses["5m"], analyses["15m"]
+        timeframe_aligned = (
+            five.get("status") == "analyzed"
+            and fifteen.get("status") == "analyzed"
+            and abs(
+                int(five.get("latest_closed_candle_time", 0))
+                - int(fifteen.get("latest_closed_candle_time", 0))
+            ) <= 900
+        )
+        pressure = item.get("orderbook_pressure")
+        pressure_history = _record_orderbook_pressure(
+            f"BINANCE:{symbol}", str(pressure or "balanced"),
+            int(datetime.now(timezone.utc).timestamp()),
+        )
+        persistent_pressure = (
+            pressure == "buy_side" and pressure_history["persistent_buy_pressure"]
+        ) or (
+            pressure == "sell_side" and pressure_history["persistent_sell_pressure"]
+        )
+        item["pressure_persistence"] = pressure_history
+        if timeframe_aligned:
+            score, classification, label, direction = score_directional_opportunity(
+                five, fifteen, pressure,
+                float(item.get("estimated_total_cost_percent") or 0.0),
+                persistent_pressure,
+            )
+        else:
+            score, classification, label, direction = (
+                None, "technical_data_unavailable",
+                "داده یکی از تایم‌فریم‌های بسته‌شده برای تأیید معتبر کافی نیست.",
+                None,
+            )
+        item["trade_direction"] = direction
+        item["opportunity_score"] = score
+        item["classification"] = classification
+        item["classification_label"] = label
+        item["trade_signal"] = direction if classification in ("multi_timeframe_watch_long", "multi_timeframe_watch_short") else None
+        item["automatic_paper_entry_enabled"] = False
+        return item
+
+    if technical_targets:
+        await asyncio.gather(*(inspect_technical(item) for item in technical_targets))
+    for item in shortlist:
+        if "technical_analysis" not in item:
+            item["technical_analysis"] = None
+            item["opportunity_score"] = None
+            item["classification"] = "orderbook_watch_only"
+            item["classification_label"] = "فقط غربال دفتر سفارش؛ تحلیل کندل انجام نشد."
+            item["trade_signal"] = None
+            item["automatic_paper_entry_enabled"] = False
+
+    shortlist.sort(key=lambda item: (
+        item.get("opportunity_score") is None,
+        -(item.get("opportunity_score") or 0),
+        item.get("estimated_total_cost_percent", 999),
+    ))
+    return {
+        "exchange": "binance",
+        "market_type": "spot",
+        "quote_currency": "USDT",
+        "available_market_count": len(symbols),
+        "observed_market_count": len(observed),
+        "orderbook_candidate_count": len(candidates),
+        "technical_analysis_count": len(technical_targets),
+        "confirmed_multi_timeframe_watch_count": sum(
+            1 for item in shortlist
+            if item.get("classification") in ("multi_timeframe_watch_long", "multi_timeframe_watch_short")
+        ),
+        "buy_watch_count": sum(1 for item in shortlist if item.get("classification") == "multi_timeframe_watch_long"),
+        "sell_watch_count": sum(1 for item in shortlist if item.get("classification") == "multi_timeframe_watch_short"),
+        "request_error_count": errors,
+        "filters": {
+            "max_spread_percent": 0.75,
+            "estimated_fee_percent_round_trip": 0.20,
+            "estimated_slippage_buffer_percent_round_trip": 0.10,
+            "top_markets_ranked_by": "24h_quote_volume",
+        },
+        "results": shortlist,
+        "trading_mode": "watch_only",
+        "paper_auto_entry_enabled": False,
+        "live_trading_enabled": False,
+        "message": "داده عمومی بازار اسپات بایننس؛ تمام نتایج فقط برای پایش هستند. ورود خودکار آزمایشی یا سفارش واقعی از این اتصال انجام نمی‌شود.",
+    }
+
+
+@app.get("/scan/forex/opportunities")
+async def scan_forex_opportunities():
+    """Read-only major FX scan; no invented volume and no automatic entries."""
+    if not twelvedata_is_configured():
+        return {
+            "provider": "twelve_data",
+            "enabled": False,
+            "reason": "api_key_required",
+            "required_environment_variable": "TWELVEDATA_API_KEY",
+            "symbols": list(DEFAULT_FX_SYMBOLS),
+            "results": [],
+            "paper_auto_entry_enabled": False,
+            "live_trading_enabled": False,
+            "message": "برای دریافت داده زنده فارکس، کلید API باید فقط در متغیرهای خصوصی Render تنظیم شود.",
+        }
+
+    semaphore = asyncio.Semaphore(3)
+    async def inspect_fx(symbol: str):
+        async with semaphore:
+            results = await asyncio.gather(
+                get_fx_candles(symbol, "5min", 100),
+                get_fx_candles(symbol, "15min", 100),
+                get_fx_quote(symbol),
+                return_exceptions=True,
+            )
+        labels = ("5m", "15m", "quote")
+        failures = {labels[index]: str(value)[:180] for index, value in enumerate(results) if isinstance(value, Exception)}
+        if failures:
+            return {
+                "symbol": symbol,
+                "status": "data_unavailable",
+                "errors": failures,
+                "trade_signal": None,
+                "paper_auto_entry_enabled": False,
+            }
+        five_raw, fifteen_raw, quote = results
+        now_ts = int(datetime.now(timezone.utc).timestamp())
+        five_close_time = int(five_raw[-1]["time"]) + 300
+        fifteen_close_time = int(fifteen_raw[-1]["time"]) + 900
+        five_age = now_ts - five_close_time
+        fifteen_age = now_ts - fifteen_close_time
+        quote_age = now_ts - int(quote.get("quote_timestamp_unix") or 0)
+        if not (0 <= five_age <= 600 and 0 <= fifteen_age <= 900 and abs(five_close_time - fifteen_close_time) <= 900 and 0 <= quote_age <= 180):
+            return {
+                "symbol": symbol,
+                "status": "stale_or_misaligned_data",
+                "latest_5m_close_time": five_close_time,
+                "latest_15m_close_time": fifteen_close_time,
+                "quote_age_seconds": quote_age,
+                "trade_signal": None,
+                "paper_auto_entry_enabled": False,
+            }
+        five = analyze_price_action_candles(five_raw, 300)
+        fifteen = analyze_price_action_candles(fifteen_raw, 900)
+        score, classification, label, direction = score_price_action_opportunity(
+            five, fifteen, quote.get("spread_percent")
+        )
+        return {
+            "symbol": symbol,
+            "asset_class": "precious_metal_spot" if symbol.startswith(("XAU/", "XAG/")) else "forex",
+            "status": "analyzed" if five.get("status") == "analyzed" and fifteen.get("status") == "analyzed" else "data_unavailable",
+            "quote": quote,
+            "technical_analysis": {"5m": five, "15m": fifteen},
+            "opportunity_score": score,
+            "classification": classification,
+            "classification_label": label,
+            "trade_direction": direction,
+            "trade_signal": direction if classification in ("multi_timeframe_watch_long", "multi_timeframe_watch_short") else None,
+            "paper_auto_entry_enabled": False,
+            "live_trading_enabled": False,
+        }
+
+    results = await asyncio.gather(*(inspect_fx(symbol) for symbol in DEFAULT_FX_SYMBOLS), return_exceptions=True)
+    normalized = [
+        ({"status": "request_failed", "error": str(item)[:180], "trade_signal": None}
+         if isinstance(item, Exception) else item)
+        for item in results
+    ]
+    return {
+        "provider": "twelve_data",
+        "market_type": "forex_and_precious_metals",
+        "symbols_scanned": len(DEFAULT_FX_SYMBOLS),
+        "buy_watch_count": sum(1 for item in normalized if item.get("classification") == "multi_timeframe_watch_long"),
+        "sell_watch_count": sum(1 for item in normalized if item.get("classification") == "multi_timeframe_watch_short"),
+        "results": normalized,
+        "paper_auto_entry_enabled": False,
+        "live_trading_enabled": False,
+        "message": "داده فارکس بدون حجم ساختگی تحلیل می‌شود؛ نتیجه فعلاً فقط سیگنال پایش است.",
+    }
+
+
 @app.get("/analysis/nobitex/{symbol}")
 async def analyze_nobitex_symbol(
     symbol: str,
@@ -1249,6 +1544,8 @@ PAPER_AUTO_SCAN_STATE = {
     "last_auto_opened_trades": [],
     "last_usd_market_context": None,
     "last_usdt_market_context": None,
+    "last_forex_scan_at": None,
+    "last_forex_scan_summary": None,
 }
 PAPER_AUTO_SCAN_TASK = None
 PAPER_AUTO_SCAN_LOCK = asyncio.Lock()
@@ -1811,6 +2108,78 @@ async def _automatic_scan_cycle() -> None:
                 errors[quote] = str(exc)[:300]
                 logger.exception("paper_scan_market_failed quote=%s elapsed_seconds=%.1f", quote, time.monotonic() - quote_started)
 
+        # Binance is an independent global-market feed. Its failures are isolated
+        # and it is strictly watch-only; it never opens paper or live positions.
+        try:
+            binance_report = await scan_binance_opportunities(limit=20)
+            PAPER_AUTO_SCAN_STATE["last_binance_scan_summary"] = {
+                "exchange": binance_report.get("exchange"),
+                "market_type": binance_report.get("market_type"),
+                "available_market_count": binance_report.get("available_market_count"),
+                "observed_market_count": binance_report.get("observed_market_count"),
+                "orderbook_candidate_count": binance_report.get("orderbook_candidate_count"),
+                "technical_analysis_count": binance_report.get("technical_analysis_count"),
+                "confirmed_multi_timeframe_watch_count": binance_report.get("confirmed_multi_timeframe_watch_count"),
+                "request_error_count": binance_report.get("request_error_count"),
+                "results": binance_report.get("results", [])[:10],
+                "scanned_at": datetime.now(timezone.utc).isoformat(),
+                "paper_auto_entry_enabled": False,
+                "live_trading_enabled": False,
+            }
+            logger.warning(
+                "paper_binance_scan_completed observed=%s candidates=%s technical=%s errors=%s",
+                binance_report.get("observed_market_count"),
+                binance_report.get("orderbook_candidate_count"),
+                binance_report.get("technical_analysis_count"),
+                binance_report.get("request_error_count"),
+            )
+        except Exception as exc:
+            errors["Binance"] = str(exc)[:300]
+            PAPER_AUTO_SCAN_STATE["last_binance_scan_error"] = str(exc)[:300]
+            logger.exception("paper_binance_scan_failed")
+        else:
+            PAPER_AUTO_SCAN_STATE["last_binance_scan_error"] = None
+
+        # Forex and metals use a separate 30-minute cadence to respect the free
+        # provider's daily credit budget. Missing API credentials are reported,
+        # not treated as a failed crypto/Nobitex cycle.
+        forex_due = True
+        last_forex_raw = PAPER_AUTO_SCAN_STATE.get("last_forex_scan_at")
+        if last_forex_raw:
+            try:
+                last_forex_at = datetime.fromisoformat(str(last_forex_raw).replace("Z", "+00:00"))
+                if last_forex_at.tzinfo is None:
+                    last_forex_at = last_forex_at.replace(tzinfo=timezone.utc)
+                forex_due = (datetime.now(timezone.utc) - last_forex_at.astimezone(timezone.utc)).total_seconds() >= 1800
+            except (TypeError, ValueError, OverflowError):
+                forex_due = True
+        if forex_due:
+            PAPER_AUTO_SCAN_STATE["last_forex_scan_at"] = datetime.now(timezone.utc).isoformat()
+            try:
+                forex_report = await scan_forex_opportunities()
+                PAPER_AUTO_SCAN_STATE["last_forex_scan_summary"] = {
+                    "provider": forex_report.get("provider"),
+                    "enabled": forex_report.get("enabled", True),
+                    "reason": forex_report.get("reason"),
+                    "symbols_scanned": forex_report.get("symbols_scanned", 0),
+                    "buy_watch_count": forex_report.get("buy_watch_count", 0),
+                    "sell_watch_count": forex_report.get("sell_watch_count", 0),
+                    "results": forex_report.get("results", []),
+                    "scanned_at": datetime.now(timezone.utc).isoformat(),
+                    "paper_auto_entry_enabled": False,
+                    "live_trading_enabled": False,
+                }
+                logger.warning(
+                    "paper_forex_scan_completed enabled=%s symbols=%s buy=%s sell=%s",
+                    forex_report.get("enabled", True),
+                    forex_report.get("symbols_scanned", 0),
+                    forex_report.get("buy_watch_count", 0),
+                    forex_report.get("sell_watch_count", 0),
+                )
+            except Exception as exc:
+                errors["Forex"] = str(exc)[:300]
+                logger.exception("paper_forex_scan_failed")
+
         irt_report = reports.get("IRT")
         usdt_report = reports.get("USDT")
         usd_context = None
@@ -1884,6 +2253,21 @@ async def _automatic_scan_cycle() -> None:
                     "market_quote": quote,
                     "automatic_paper_entry_enabled_for_quote": quote == "IRT",
                 })
+        forex_summary = PAPER_AUTO_SCAN_STATE.get("last_forex_scan_summary") or {}
+        for item in forex_summary.get("results", []):
+            all_results.append({
+                **item,
+                "market_quote": "FX",
+                "automatic_paper_entry_enabled_for_quote": False,
+            })
+        binance_summary = PAPER_AUTO_SCAN_STATE.get("last_binance_scan_summary") or {}
+        for item in binance_summary.get("results", []):
+            all_results.append({
+                **item,
+                "market_quote": "USDT",
+                "market_provider": "binance",
+                "automatic_paper_entry_enabled_for_quote": False,
+            })
 
         def _sum_report_field(field: str) -> int:
             return sum(int(report.get(field) or 0) for report in reports.values())
