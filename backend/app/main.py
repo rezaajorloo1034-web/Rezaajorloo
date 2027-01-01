@@ -206,6 +206,8 @@ def _compact_opportunity_report(report: dict[str, Any]) -> dict[str, Any]:
         "observed_market_count": report.get("observed_market_count"),
         "orderbook_candidate_count": report.get("orderbook_candidate_count"),
         "orderbook_shortlist_count": report.get("orderbook_shortlist_count"),
+        "priority_market_symbols": report.get("priority_market_symbols"),
+        "usdt_market_context": report.get("usdt_market_context"),
         "technical_analysis_count": report.get("technical_analysis_count"),
         "technical_status_counts": report.get("technical_status_counts"),
         "technical_classification_counts": report.get("technical_classification_counts"),
@@ -456,7 +458,7 @@ async def scan_nobitex_opportunities(
     shortlist = candidates[:limit]
     # USDT/IRT is a first-class opportunity: reserve a slot for it in both
     # capped lists without exceeding the caller's requested limits.
-    usdt_candidate = next((item for item in candidates if item.get("symbol") == "USDTIRT"), None)
+    usdt_candidate = next((item for item in candidates if item.get("symbol") == "USDTIRT"), None) if quote == "IRT" else None
     if usdt_candidate is not None and usdt_candidate not in shortlist:
         if len(shortlist) >= limit and shortlist:
             shortlist[-1] = usdt_candidate
@@ -684,11 +686,15 @@ async def scan_nobitex_opportunities(
         item["trade_signal"] = None
         return item
 
-    usdt_market_context = {
-        "symbol": "USDTIRT",
-        "status": "not_in_orderbook_candidates",
-        "message": "بازار تتر در این اسکن از فیلتر اعتبار دفتر سفارش، فاصله قیمت یا عمق عبور نکرد؛ برای جلوگیری از ورود پرریسک، تحلیل تکنیکال و ورود آزمایشی انجام نشد.",
-    }
+    usdt_market_context = (
+        {
+            "symbol": "USDTIRT",
+            "status": "not_in_orderbook_candidates",
+            "message": "بازار تتر در این اسکن از فیلتر اعتبار دفتر سفارش، فاصله قیمت یا عمق عبور نکرد؛ برای جلوگیری از ورود پرریسک، تحلیل تکنیکال و ورود آزمایشی انجام نشد.",
+        }
+        if quote == "IRT"
+        else {"symbol": "USDTIRT", "status": "not_applicable", "message": "این گزارش برای بازارهای با مظنه تتر است، نه بازار USDT/IRT."}
+    )
     if usdt_candidate is not None:
         try:
             hourly_candles, hourly_close_time = await fetch_closed_history("USDTIRT", "60")
@@ -784,7 +790,7 @@ async def scan_nobitex_opportunities(
         "observed_market_count": observed_count,
         "orderbook_candidate_count": len(candidates),
         "orderbook_shortlist_count": len(shortlist),
-        "priority_market_symbols": ["USDTIRT"],
+        "priority_market_symbols": ["USDTIRT"] if quote == "IRT" else [],
         "usdt_market_context": usdt_market_context,
         "technical_analysis_count": len(technical_targets),
         "technical_status_counts": technical_status_counts,
@@ -797,6 +803,7 @@ async def scan_nobitex_opportunities(
             "note": "این سابقه با راه‌اندازی مجدد سرویس پاک می‌شود و فقط برای اولویت‌بندی است؛ سیگنال ورود نیست.",
         },
         "timeframes": ["5", "15"],
+        "usdt_24h_context_timeframe": "60m",
         "candle_count_requested_per_timeframe": countback,
         "technical_analysis_concurrency_limit": 5,
         "confirmed_multi_timeframe_watch_count": confirmed_count,
