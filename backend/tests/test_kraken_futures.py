@@ -45,3 +45,15 @@ def test_closed_candles_exclude_forming_and_convert_ms_timestamp():
     assert len(result) == 1
     assert result[0]["time"] == 300
     assert result[0]["close"] == 11.0
+
+
+def test_precious_metal_perpetuals_are_kept_in_watch_universe():
+    payload = {"tickers": [
+        {"tag": "perpetual", "pair": "XBT:USD", "symbol": "PF_XBTUSD", "volumeQuote": 900, "bid": 100, "ask": 101, "markPrice": 100.5},
+        {"tag": "perpetual", "pair": "XAU:USD", "symbol": "PF_XAUUSD", "volumeQuote": 10, "bid": 2000, "ask": 2001, "markPrice": 2000.5},
+        {"tag": "perpetual", "pair": "XAG:USD", "symbol": "PF_XAGUSD", "volumeQuote": 5, "bid": 20, "ask": 21, "markPrice": 20.5},
+    ]}
+    selected = eligible_perpetuals(payload, 1)
+    assert "PF_XBTUSD" in selected
+    assert "PF_XAUUSD" in selected
+    assert "PF_XAGUSD" in selected
