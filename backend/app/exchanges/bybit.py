@@ -86,11 +86,11 @@ def parse_orderbook(symbol: str, result: dict[str, Any]) -> dict[str, Any]:
                 output.append({"price": price, "amount": size})
         return output
     bids, asks = levels(raw[0]), levels(raw[1])
-    if not bids or not asks:    bids.sort(key=lambda level: level["price"], reverse=True)
+    if not bids or not asks:
+        raise BybitMarketDataError(f"Bybit orderbook for {symbol} is empty or malformed.")
+    bids.sort(key=lambda level: level["price"], reverse=True)
     asks.sort(key=lambda level: level["price"])
     bids, asks = bids[:20], asks[:20]
-
-        raise BybitMarketDataError(f"Bybit orderbook for {symbol} is empty or malformed.")
     return {
         "exchange": "bybit",
         "market_type": "linear_usdt_perpetual",
