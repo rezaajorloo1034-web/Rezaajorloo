@@ -17,12 +17,13 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from .config import settings
 from .risk import size_position
-from .scanner import analyze_orderbook, analyze_candles, score_opportunity, score_directional_opportunity, check_entry_price_alignment
+from .scanner import analyze_orderbook, analyze_candles, score_opportunity, score_directional_opportunity, analyze_price_action_candles, score_price_action_opportunity, check_entry_price_alignment
 from .exchanges.nobitex import get_orderbook as get_nobitex_orderbook, get_all_orderbooks as get_all_nobitex_orderbooks, get_ohlc_history as get_nobitex_ohlc_history, ExchangeDataError as NobitexDataError
 from .exchanges.ramzinex import get_pairs as get_ramzinex_pairs, get_orderbook as get_ramzinex_orderbook, ExchangeDataError as RamzinexDataError
 from .diagnostics import router as diagnostics_router
 from .macro import get_usd_market_context
 from .exchanges.binance import get_spot_universe as get_binance_spot_universe, get_orderbook as get_binance_orderbook, get_klines as get_binance_klines, ExchangeDataError as BinanceDataError
+from .exchanges.twelvedata import DEFAULT_FX_SYMBOLS, is_configured as twelvedata_is_configured, get_fx_candles, get_fx_quote, TwelveDataError
 
 logger = logging.getLogger("hamrah_trader.paper")
 logger.setLevel(logging.INFO)  # Ensure application scan diagnostics are emitted under Uvicorn.
@@ -1187,6 +1188,94 @@ async def scan_binance_opportunities(
     }
 
 
+@app.get("/scan/forex/opportunities")
+async def scan_forex_opportunities():
+    """Read-only major FX scan; no invented volume and no automatic entries."""
+    if not twelvedata_is_configured():
+        return {
+            "provider": "twelve_data",
+            "enabled": False,
+            "reason": "api_key_required",
+            "required_environment_variable": "TWELVEDATA_API_KEY",
+            "symbols": list(DEFAULT_FX_SYMBOLS),
+            "results": [],
+            "paper_auto_entry_enabled": False,
+            "live_trading_enabled": False,
+            "message": "برای دریافت داده زنده فارکس، کلید API باید فقط در متغیرهای خصوصی Render تنظیم شود.",
+        }
+
+    semaphore = asyncio.Semaphore(3)
+    async def inspect_fx(symbol: str):
+        async with semaphore:
+            results = await asyncio.gather(
+                get_fx_candles(symbol, "5min", 100),
+                get_fx_candles(symbol, "15min", 100),
+                get_fx_quote(symbol),
+                return_exceptions=True,
+            )
+        labels = ("5m", "15m", "quote")
+        failures = {labels[index]: str(value)[:180] for index, value in enumerate(results) if isinstance(value, Exception)}
+        if failures:
+            return {
+                "symbol": symbol,
+                "status": "data_unavailable",
+                "errors": failures,
+                "trade_signal": None,
+                "paper_auto_entry_enabled": False,
+            }
+        five_raw, fifteen_raw, quote = results
+        now_ts = int(datetime.now(timezone.utc).timestamp())
+        five_close_time = int(five_raw[-1]["time"]) + 300
+        fifteen_close_time = int(fifteen_raw[-1]["time"]) + 900
+        five_age = now_ts - five_close_time
+        fifteen_age = now_ts - fifteen_close_time
+        if not (0 <= five_age <= 600 and 0 <= fifteen_age <= 900 and abs(five_close_time - fifteen_close_time) <= 900):
+            return {
+                "symbol": symbol,
+                "status": "stale_or_misaligned_data",
+                "latest_5m_close_time": five_close_time,
+                "latest_15m_close_time": fifteen_close_time,
+                "trade_signal": None,
+                "paper_auto_entry_enabled": False,
+            }
+        five = analyze_price_action_candles(five_raw, 300)
+        fifteen = analyze_price_action_candles(fifteen_raw, 900)
+        score, classification, label, direction = score_price_action_opportunity(
+            five, fifteen, quote.get("spread_percent")
+        )
+        return {
+            "symbol": symbol,
+            "status": "analyzed" if five.get("status") == "analyzed" and fifteen.get("status") == "analyzed" else "data_unavailable",
+            "quote": quote,
+            "technical_analysis": {"5m": five, "15m": fifteen},
+            "opportunity_score": score,
+            "classification": classification,
+            "classification_label": label,
+            "trade_direction": direction,
+            "trade_signal": direction if classification in ("multi_timeframe_watch_long", "multi_timeframe_watch_short") else None,
+            "paper_auto_entry_enabled": False,
+            "live_trading_enabled": False,
+        }
+
+    results = await asyncio.gather(*(inspect_fx(symbol) for symbol in DEFAULT_FX_SYMBOLS), return_exceptions=True)
+    normalized = [
+        ({"status": "request_failed", "error": str(item)[:180], "trade_signal": None}
+         if isinstance(item, Exception) else item)
+        for item in results
+    ]
+    return {
+        "provider": "twelve_data",
+        "market_type": "forex_spot",
+        "symbols_scanned": len(DEFAULT_FX_SYMBOLS),
+        "buy_watch_count": sum(1 for item in normalized if item.get("classification") == "multi_timeframe_watch_long"),
+        "sell_watch_count": sum(1 for item in normalized if item.get("classification") == "multi_timeframe_watch_short"),
+        "results": normalized,
+        "paper_auto_entry_enabled": False,
+        "live_trading_enabled": False,
+        "message": "داده فارکس بدون حجم ساختگی تحلیل می‌شود؛ نتیجه فعلاً فقط سیگنال پایش است.",
+    }
+
+
 @app.get("/analysis/nobitex/{symbol}")
 async def analyze_nobitex_symbol(
     symbol: str,
@@ -1442,6 +1531,8 @@ PAPER_AUTO_SCAN_STATE = {
     "last_auto_opened_trades": [],
     "last_usd_market_context": None,
     "last_usdt_market_context": None,
+    "last_forex_scan_at": None,
+    "last_forex_scan_summary": None,
 }
 PAPER_AUTO_SCAN_TASK = None
 PAPER_AUTO_SCAN_LOCK = asyncio.Lock()
