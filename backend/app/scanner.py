@@ -566,9 +566,10 @@ def score_opportunity(
         return None, "technical_data_unavailable", "داده تکنیکال ناکافی یا قدیمی؛ امتیاز معتبر صادر نشد"
     both_bullish = five_min.get("setup") == "watch_long" and fifteen_min.get("setup") == "watch_long"
     pressure_adjustment = 3 if pressure == "buy_side" else (-15 if pressure == "sell_side" else 0)
+    persistence_bonus = 1 if pressure == "buy_side" and persistent_buy_pressure else 0
     cost_penalty = min(max(0.0, float(estimated_total_cost_percent or 0.0)) * 5, 10)
     raw_score = (int(five_min.get("technical_score") or 0) + int(fifteen_min.get("technical_score") or 0)) / 2
-    score = round(max(0.0, min(100.0, raw_score + pressure_adjustment - cost_penalty)), 2)
+    score = round(max(0.0, min(100.0, raw_score + pressure_adjustment + persistence_bonus - cost_penalty)), 2)
     if both_bullish and pressure == "sell_side":
         return score, "orderbook_conflict_watch_only", "تأیید تکنیکال صعودی است اما فشار فروش دفتر سفارش مانع تأیید نهایی است"
     if both_bullish:
@@ -603,19 +604,20 @@ def score_directional_opportunity(
         return None, "no_confirmed_directional_setup", "دو تایم‌فریم هم‌جهت نیستند؛ ورود تأیید نشد.", None
     expected_pressure = "buy_side" if direction == "BUY" else "sell_side"
     pressure_adjustment = 3 if pressure == expected_pressure else (-15 if pressure in ("buy_side", "sell_side") else 0)
+    persistence_bonus = 1 if pressure == expected_pressure and persistent_pressure else 0
     cost_penalty = min(max(0.0, float(estimated_total_cost_percent or 0.0)) * 5, 10)
     if direction == "BUY":
         raw_score = (int(five_min.get("technical_score") or 0) + int(fifteen_min.get("technical_score") or 0)) / 2
     else:
         raw_score = (int(five_min.get("bearish_technical_score") or 0) + int(fifteen_min.get("bearish_technical_score") or 0)) / 2
-    score = round(max(0.0, min(100.0, raw_score + pressure_adjustment - cost_penalty)), 2)
+    score = round(max(0.0, min(100.0, raw_score + pressure_adjustment + persistence_bonus - cost_penalty)), 2)
     # Keep an opposing live book as a veto, but do not require three repeated
     # snapshots when the book is balanced or the expected side is not persistent.
     if pressure in ("buy_side", "sell_side") and pressure != expected_pressure:
         return score, "confirmation_pending_watch_only", f"جهت {direction} از نظر تکنیکال هم‌راستاست اما فشار دفتر سفارش در جهت مخالف است.", direction
     if direction == "SELL":
-        return score, "multi_timeframe_watch_short", "روند نزولی در دو تایم‌فریم و فشار فروش پایدار؛ نامزد فروش آزمایشی پس از کنترل ریسک.", direction
-    return score, "multi_timeframe_watch_long", "روند صعودی در دو تایم‌فریم و فشار خرید پایدار؛ نامزد خرید آزمایشی پس از کنترل ریسک.", direction
+        return score, "multi_timeframe_watch_short", "روند نزولی در دو تایم‌فریم؛ فشار فروش به امتیاز کمک می‌کند و نامزد ورود پس از کنترل ریسک است.", direction
+    return score, "multi_timeframe_watch_long", "روند صعودی در دو تایم‌فریم؛ فشار خرید به امتیاز کمک می‌کند و نامزد ورود پس از کنترل ریسک است.", direction
 
 
 def analyze_price_action_candles(
