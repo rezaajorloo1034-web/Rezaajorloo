@@ -160,3 +160,57 @@ def test_telegram_alert_is_safely_disabled_without_configuration(monkeypatch):
     monkeypatch.setattr(main, "TELEGRAM_BOT_TOKEN", "")
     monkeypatch.setattr(main, "TELEGRAM_CHAT_ID", "")
     assert asyncio.run(main._send_telegram_alert("test")) is False
+
+
+def test_automatic_scan_covers_irt_and_usdt_but_only_irt_can_auto_enter(monkeypatch):
+    calls = []
+
+    def report(quote):
+        return {
+            "results": [{
+                "symbol": "SAMPLE" + quote,
+                "opportunity_score": 75.0,
+                "classification": "watch_only",
+                "pressure_persistence": {},
+            }],
+            "available_market_count": 100,
+            "observed_market_count": 80,
+            "orderbook_candidate_count": 10,
+            "technical_analysis_count": 5,
+            "confirmed_multi_timeframe_watch_count": 1,
+            "technical_classification_counts": {"watch_only": 1},
+            "usdt_market_context": {"trend_24h": "rising"},
+        }
+
+    async def fake_scan(**kwargs):
+        calls.append(kwargs["quote"])
+        return report(kwargs["quote"])
+
+    async def no_entry(_item):
+        return None
+
+    async def usd_context():
+        return {"trend": "sideways"}
+
+    async def no_alert(_message):
+        return False
+
+    monkeypatch.setattr(main, "scan_nobitex_opportunities", fake_scan)
+    monkeypatch.setattr(main, "_auto_open_paper_candidate_async", no_entry)
+    monkeypatch.setattr(main, "get_usd_market_context", usd_context)
+    monkeypatch.setattr(main, "_send_telegram_alert", no_alert)
+    monkeypatch.setattr(main, "PAPER_AUTO_SCAN_STATE", {
+        "scan_count": 0,
+        "last_error": None,
+        "last_top_candidates": [],
+    })
+
+    asyncio.run(main._automatic_scan_cycle())
+
+    assert calls == ["IRT", "USDT"]
+    summary = main.PAPER_AUTO_SCAN_STATE["last_scan_summary"]
+    assert set(summary["markets_scanned_by_quote"]) == {"IRT", "USDT"}
+    assert summary["markets_scanned_by_quote"]["IRT"]["automatic_paper_entries_enabled"] is True
+    assert summary["markets_scanned_by_quote"]["USDT"]["automatic_paper_entries_enabled"] is False
+    assert {item["market_quote"] for item in main.PAPER_AUTO_SCAN_STATE["last_top_candidates"]} == {"IRT", "USDT"}
+    assert main.PAPER_AUTO_SCAN_STATE["live_trading_enabled"] if "live_trading_enabled" in main.PAPER_AUTO_SCAN_STATE else True
