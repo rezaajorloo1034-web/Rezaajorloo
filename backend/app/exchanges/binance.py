@@ -65,7 +65,7 @@ def parse_orderbook(symbol: str, payload: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(raw, list):
             return []
         output = []
-        for item in raw[:20]:
+        for item in raw:
             if not isinstance(item, (list, tuple)) or len(item) < 2:
                 continue
             try:
@@ -76,7 +76,10 @@ def parse_orderbook(symbol: str, payload: dict[str, Any]) -> dict[str, Any]:
                 output.append({"price": price, "amount": amount})
         return output
     bids, asks = levels("bids"), levels("asks")
-    if not bids or not asks:
+    if not bids or not asks:    bids.sort(key=lambda level: level["price"], reverse=True)
+    asks.sort(key=lambda level: level["price"])
+    bids, asks = bids[:20], asks[:20]
+
         raise ExchangeDataError(f"Binance order book for {symbol} is empty or malformed.")
     return {
         "exchange": "binance",
