@@ -137,11 +137,11 @@ def _record_orderbook_pressure(symbol: str, pressure: str, observed_at: int) -> 
 
 
 def _timeframe_snapshot_freshness(resolution: str, now_ts: int, latest_close_time: int) -> dict:
-    interval = {"5": 300, "15": 900}.get(resolution)
+    interval = {"5": 300, "15": 900, "60": 3600}.get(resolution)
     if interval is None:
         return {"age_seconds": now_ts - latest_close_time, "max_age_seconds": 0, "is_fresh": False}
     age_seconds = now_ts - latest_close_time
-    max_age_seconds = interval * TIMEFRAME_MAX_AGE_INTERVALS[resolution]
+    max_age_seconds = interval * (2 if resolution == "60" else TIMEFRAME_MAX_AGE_INTERVALS[resolution])
     return {
         "age_seconds": age_seconds,
         "max_age_seconds": max_age_seconds,
@@ -174,6 +174,10 @@ def _compact_opportunity_result(item: dict[str, Any]) -> dict[str, Any]:
     persistence = item.get("pressure_persistence") or {}
     return {
         "symbol": item.get("symbol"),
+        "price_change_24h_toman": item.get("price_change_24h_toman"),
+        "price_change_24h_percent": item.get("price_change_24h_percent"),
+        "trend_24h": item.get("trend_24h"),
+        "market_momentum_24h_status": item.get("market_momentum_24h_status"),
         "classification": item.get("classification"),
         "classification_label": item.get("classification_label"),
         "opportunity_score": item.get("opportunity_score"),
@@ -450,9 +454,16 @@ async def scan_nobitex_opportunities(
         -float(item.get("min_side_notional_top10") or 0),
     ))
     shortlist = candidates[:limit]
+    # USDT/IRT is a first-class opportunity: keep it in the technical scan even
+    # when its order-book rank falls just outside the general shortlist.
+    usdt_candidate = next((item for item in candidates if item.get("symbol") == "USDTIRT"), None)
+    if usdt_candidate is not None and usdt_candidate not in shortlist:
+        shortlist.append(usdt_candidate)
     technical_targets = shortlist[:candle_limit]
+    if usdt_candidate is not None and usdt_candidate not in technical_targets:
+        technical_targets.append(usdt_candidate)
     semaphore = asyncio.Semaphore(5)  # At most five public candle-history requests at once.
-    timeframe_seconds = {"5": 300, "15": 900}
+    timeframe_seconds = {"5": 300, "15": 900, "60": 3600}
 
     # Each scanner result is an independent alternative against current paper capacity.
     open_positions = list(PAPER_ACCOUNT["positions"].values())
@@ -667,6 +678,51 @@ async def scan_nobitex_opportunities(
         item["trade_signal"] = None
         return item
 
+    usdt_market_context = {
+        "symbol": "USDTIRT",
+        "status": "not_in_orderbook_candidates",
+        "message": "بازار تتر در این اسکن از فیلتر اعتبار دفتر سفارش، فاصله قیمت یا عمق عبور نکرد؛ برای جلوگیری از ورود پرریسک، تحلیل تکنیکال و ورود آزمایشی انجام نشد.",
+    }
+    if usdt_candidate is not None:
+        try:
+            hourly_candles, hourly_close_time = await fetch_closed_history("USDTIRT", "60")
+            hourly_freshness = _timeframe_snapshot_freshness(
+                "60", int(datetime.now(timezone.utc).timestamp()), hourly_close_time
+            )
+            if len(hourly_candles) >= 25 and hourly_freshness["is_fresh"]:
+                latest_hourly_close = float(hourly_candles[-1]["close"])
+                close_24h_ago = float(hourly_candles[-25]["close"])
+                if all(math.isfinite(value) and value > 0 for value in (latest_hourly_close, close_24h_ago)):
+                    change_toman = latest_hourly_close - close_24h_ago
+                    change_percent = (change_toman / close_24h_ago) * 100.0
+                    trend_24h = "rising" if change_percent >= 0.2 else "falling" if change_percent <= -0.2 else "sideways"
+                    usdt_candidate.update({
+                        "price_change_24h_toman": round(change_toman, 2),
+                        "price_change_24h_percent": round(change_percent, 4),
+                        "trend_24h": trend_24h,
+                        "market_momentum_24h_status": "ok",
+                    })
+                    usdt_market_context = {
+                        "symbol": "USDTIRT",
+                        "status": "ok",
+                        "last_closed_hour_price_toman": round(latest_hourly_close, 2),
+                        "price_24h_ago_toman": round(close_24h_ago, 2),
+                        "price_change_24h_toman": round(change_toman, 2),
+                        "price_change_24h_percent": round(change_percent, 4),
+                        "trend_24h": trend_24h,
+                        "latest_closed_candle_time": hourly_close_time,
+                        "snapshot_age_seconds": hourly_freshness["age_seconds"],
+                        "source": "Nobitex closed 1h candles; 24h comparison uses 25 hourly closes including the latest",
+                    }
+            else:
+                usdt_market_context = {
+                    "symbol": "USDTIRT", "status": "unavailable",
+                    "message": "برای محاسبه تغییر ۲۴ساعته، حداقل ۲۵ کندل یک‌ساعته بسته‌شده و تازه لازم است.",
+                    "candle_count": len(hourly_candles),
+                    "snapshot_age_seconds": hourly_freshness["age_seconds"],
+                }
+        except (NobitexDataError, ValueError, TypeError, OverflowError) as exc:
+            usdt_market_context = {"symbol": "USDTIRT", "status": "unavailable", "message": str(exc)[:240]}
     await asyncio.gather(*(inspect_candidate(item) for item in technical_targets))
     for item in shortlist:
         if "classification" not in item:
@@ -722,6 +778,8 @@ async def scan_nobitex_opportunities(
         "observed_market_count": observed_count,
         "orderbook_candidate_count": len(candidates),
         "orderbook_shortlist_count": len(shortlist),
+        "priority_market_symbols": ["USDTIRT"],
+        "usdt_market_context": usdt_market_context,
         "technical_analysis_count": len(technical_targets),
         "technical_status_counts": technical_status_counts,
         "technical_classification_counts": technical_classification_counts,
