@@ -53,7 +53,7 @@ def initialize_storage() -> bool:
     """Create the durable alert inbox table; no trading state is modified."""
     if not DATABASE_URL:
         return False
-    with psycopg.connect(DATABASE_URL, connect_timeout=8) as conn:
+    with psycopg.connect(DATABASE_URL, connect_timeout=2) as conn:
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS tradingview_alerts (
@@ -117,7 +117,8 @@ def receive_tradingview_alert(alert: TradingViewAlert):
     payload["alert_time"] = alert_time.isoformat() if alert_time else None
 
     try:
-        with psycopg.connect(DATABASE_URL, connect_timeout=8) as conn:
+        with psycopg.connect(DATABASE_URL, connect_timeout=2) as conn:
+            conn.execute("SET statement_timeout = '1500ms'")
             row = conn.execute(
                 """
                 INSERT INTO tradingview_alerts
@@ -160,7 +161,7 @@ def list_tradingview_alerts(
     if not DATABASE_URL:
         raise HTTPException(status_code=503, detail="Persistent PostgreSQL storage is not configured.")
     try:
-        with psycopg.connect(DATABASE_URL, connect_timeout=8) as conn:
+        with psycopg.connect(DATABASE_URL, connect_timeout=2) as conn:
             rows = conn.execute(
                 """
                 SELECT alert_id, symbol, side, timeframe, price, exchange_name,
