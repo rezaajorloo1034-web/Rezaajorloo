@@ -71,11 +71,11 @@ def parse_futures_orderbook(symbol: str, payload: dict[str, Any]) -> dict[str, A
         return result
 
     bids, asks = parse_levels("bids"), parse_levels("asks")
-    if not bids or not asks:    bids.sort(key=lambda level: level["price"], reverse=True)
+    if not bids or not asks:
+        raise BinanceFuturesError(f"Empty or invalid futures order book for {symbol}.")
+    bids.sort(key=lambda level: level["price"], reverse=True)
     asks.sort(key=lambda level: level["price"])
     bids, asks = bids[:20], asks[:20]
-
-        raise BinanceFuturesError(f"Empty or invalid futures order book for {symbol}.")
     return {
         "exchange": "binance",
         "market_type": "usdt_m_perpetual",
