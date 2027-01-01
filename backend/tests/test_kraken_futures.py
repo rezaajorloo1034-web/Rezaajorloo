@@ -57,3 +57,16 @@ def test_precious_metal_perpetuals_are_kept_in_watch_universe():
     assert "PF_XBTUSD" in selected
     assert "PF_XAUUSD" in selected
     assert "PF_XAGUSD" in selected
+
+
+def test_inverse_perpetual_is_kept_and_identified_separately():
+    payload = {"tickers": [
+        {"tag": "perpetual", "pair": "XBT:USD", "symbol": "PI_XBTUSD", "volumeQuote": 800, "bid": 50000, "ask": 50001, "markPrice": 50000.5},
+        {"tag": "perpetual", "pair": "XAU:USD", "symbol": "PF_XAUUSD", "volumeQuote": 100, "bid": 2000, "ask": 2001, "markPrice": 2000.5},
+    ]}
+    assert "PI_XBTUSD" in eligible_perpetuals(payload, 1)
+    book = parse_orderbook("PI_XBTUSD", {
+        "orderBook": {"bids": [[50000, 10]], "asks": [[50001, 10]]}
+    })
+    assert book["contract_type"] == "inverse"
+    assert book["contract_size"] == 1.0
