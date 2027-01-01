@@ -2205,6 +2205,10 @@ async def _fresh_nobitex_usdt_entry(item: dict[str, Any]) -> dict[str, Any]:
     fresh_total_cost = spread + (2 * PAPER_FEE_PERCENT_PER_SIDE) + PAPER_SLIPPAGE_BUFFER_PERCENT_ROUND_TRIP
     if fresh_total_cost > GLOBAL_PAPER_MAX_COST_PERCENT:
         return {"rejected_reason": "usdt_fresh_total_cost_above_limit"}
+    fresh_depth = float(analysis.get("min_side_notional_top10") or 0)
+    minimum_depth = float(GLOBAL_PAPER_ACCOUNT["starting_capital_usd"]) * 0.20
+    if fresh_depth < minimum_depth:
+        return {"rejected_reason": "usdt_fresh_depth_below_position_exposure"}
     if original_ask <= 0 or atr <= 0 or abs(ask - original_ask) > 0.5 * atr:
         return {"rejected_reason": "usdt_fresh_price_diverged_from_signal"}
     return {"entry": ask, "best_bid": bid, "best_ask": ask, "spread_percent": spread}
