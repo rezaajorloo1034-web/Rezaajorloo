@@ -25,6 +25,7 @@ from .macro import get_usd_market_context
 from .exchanges.binance import get_spot_universe as get_binance_spot_universe, get_orderbook as get_binance_orderbook, get_klines as get_binance_klines, ExchangeDataError as BinanceDataError
 from .exchanges.binance_futures import get_futures_universe, get_futures_orderbook, get_futures_klines, get_mark_price as get_binance_futures_mark_price, BinanceFuturesError
 from .exchanges.kraken_futures import get_universe as get_kraken_futures_universe, get_orderbook as get_kraken_futures_orderbook, get_candles as get_kraken_futures_candles, get_mark_price as get_kraken_futures_mark_price, KrakenFuturesError
+from .exchanges.bybit import get_universe as get_bybit_futures_universe, get_orderbook as get_bybit_futures_orderbook, get_klines as get_bybit_futures_klines, get_mark_price as get_bybit_futures_mark_price, BybitMarketDataError
 from .global_paper import new_account as new_global_paper_account, open_position as open_global_position, close_position as close_global_position, mark_position as mark_global_position, account_snapshot as global_account_snapshot
 from .exchanges.twelvedata import DEFAULT_FX_SYMBOLS, is_configured as twelvedata_is_configured, get_fx_candles, get_fx_quote, TwelveDataError
 
@@ -1374,6 +1375,125 @@ async def scan_binance_futures_opportunities(
     }
 
 
+@app.get("/scan/bybit/futures/opportunities")
+async def scan_bybit_futures_opportunities(
+    limit: int = Query(10, ge=5, le=20, description="تعداد قراردادهای دائمی USDT برتر"),
+):
+    """Scan public Bybit linear USDT perpetuals for confirmed BUY/SELL setups."""
+    symbols = await asyncio.wait_for(get_bybit_futures_universe(limit=min(limit * 2, 40)), timeout=15.0)
+    if not symbols:
+        raise BybitMarketDataError("Bybit returned no eligible USDT linear perpetuals.")
+    semaphore = asyncio.Semaphore(4)
+    async def inspect_book(symbol: str):
+        async with semaphore:
+            book = await get_bybit_futures_orderbook(symbol)
+        analysis = analyze_orderbook(book)
+        if analysis.get("status") != "observed":
+            return None
+        analysis["estimated_total_cost_percent"] = round(
+            float(analysis.get("spread_percent") or 0.0) + 0.10 + 0.10, 8
+        )
+        analysis["asset_class"] = (
+            "gold_backed_token_perpetual" if symbol in ("XAUTUSDT", "PAXGUSDT")
+            else "crypto_usdt_perpetual"
+        )
+        if symbol in ("XAUTUSDT", "PAXGUSDT"):
+            analysis["instrument_note"] = "قرارداد آتی توکن با پشتوانه طلا؛ قیمت نقدی اونس XAU/USD نیست."
+        analysis["short_selling_supported"] = True
+        return analysis
+
+    books = await asyncio.gather(*(inspect_book(symbol) for symbol in symbols), return_exceptions=True)
+    observed = [item for item in books if isinstance(item, dict)]
+    errors = sum(1 for item in books if isinstance(item, Exception))
+    candidates = [item for item in observed if float(item.get("spread_percent") or 999) <= 0.50]
+    candidates.sort(key=lambda item: (
+        item.get("estimated_total_cost_percent", 999),
+        -abs(float(item.get("notional_imbalance") or 0)),
+    ))
+    shortlist = candidates[:min(limit, 10)]
+
+    async def inspect_technical(item: dict[str, Any]):
+        symbol = str(item["symbol"])
+        async with semaphore:
+            histories = await asyncio.gather(
+                get_bybit_futures_klines(symbol, "5m", 100),
+                get_bybit_futures_klines(symbol, "15m", 100),
+                return_exceptions=True,
+            )
+        now_ts = int(datetime.now(timezone.utc).timestamp())
+        analyses = {}
+        for label, history, interval in (("5m", histories[0], 300), ("15m", histories[1], 900)):
+            if isinstance(history, Exception):
+                analyses[label] = {"status": "unavailable", "message": str(history)[:160]}
+                continue
+            if len(history) < 55:
+                analyses[label] = {"status": "insufficient_data", "candle_count": len(history)}
+                continue
+            close_time = int(history[-1]["time"]) + interval
+            age = now_ts - close_time
+            if age < 0 or age > (600 if interval == 300 else 900):
+                analyses[label] = {"status": "unavailable", "data_quality_flags": ["stale_or_future_snapshot"]}
+                continue
+            analyses[label] = analyze_candles(
+                history, expected_interval_seconds=interval, calculate_position_size=False
+            )
+            analyses[label]["latest_closed_candle_time"] = close_time
+            analyses[label]["snapshot_age_seconds"] = age
+        item["technical_analysis"] = analyses
+        five, fifteen = analyses["5m"], analyses["15m"]
+        aligned = (
+            five.get("status") == "analyzed" and fifteen.get("status") == "analyzed"
+            and abs(int(five.get("latest_closed_candle_time", 0)) - int(fifteen.get("latest_closed_candle_time", 0))) <= 900
+        )
+        pressure = item.get("orderbook_pressure")
+        pressure_history = _record_orderbook_pressure(
+            f"BYBIT_FUTURES:{symbol}", str(pressure or "balanced"), now_ts
+        )
+        persistent = (
+            pressure == "buy_side" and pressure_history.get("persistent_buy_pressure")
+        ) or (
+            pressure == "sell_side" and pressure_history.get("persistent_sell_pressure")
+        )
+        item["pressure_persistence"] = pressure_history
+        if aligned:
+            score, classification, label, direction = score_directional_opportunity(
+                five, fifteen, pressure, float(item.get("estimated_total_cost_percent") or 0.0), bool(persistent)
+            )
+        else:
+            score, classification, label, direction = None, "technical_data_unavailable", "داده معتبر دو تایم‌فریم موجود نیست.", None
+        item.update({
+            "trade_direction": direction,
+            "opportunity_score": score,
+            "classification": classification,
+            "classification_label": label,
+            "trade_signal": direction if classification in ("multi_timeframe_watch_long", "multi_timeframe_watch_short") else None,
+            "entry_price_reference": item.get("best_ask") if direction == "BUY" else item.get("best_bid"),
+            "automatic_paper_entry_enabled": _paper_storage_is_durable(),
+            "live_trading_enabled": False,
+        })
+        return item
+
+    await asyncio.gather(*(inspect_technical(item) for item in shortlist))
+    shortlist.sort(key=lambda item: (item.get("opportunity_score") is None, -(item.get("opportunity_score") or 0)))
+    return {
+        "exchange": "bybit",
+        "market_type": "linear_usdt_perpetual",
+        "quote_currency": "USDT",
+        "short_selling_supported": True,
+        "available_market_count": len(symbols),
+        "market_symbols": symbols,
+        "observed_market_count": len(observed),
+        "orderbook_candidate_count": len(candidates),
+        "technical_analysis_count": len(shortlist),
+        "buy_watch_count": sum(1 for item in shortlist if item.get("classification") == "multi_timeframe_watch_long"),
+        "sell_watch_count": sum(1 for item in shortlist if item.get("classification") == "multi_timeframe_watch_short"),
+        "request_error_count": errors,
+        "results": shortlist,
+        "paper_auto_entry_enabled": _paper_storage_is_durable(),
+        "live_trading_enabled": False,
+    }
+
+
 @app.get("/scan/kraken/futures/opportunities")
 async def scan_kraken_futures_opportunities(
     limit: int = Query(10, ge=5, le=20, description="تعداد قراردادهای دائمی USD برتر"),
@@ -2139,7 +2259,10 @@ async def _paper_monitor_loop():
             # Global positions are marked independently from the IRT/Nobitex ledger.
             for trade_id, snapshot in list(GLOBAL_PAPER_ACCOUNT["positions"].items()):
                 try:
-                    if snapshot.get("market") == "kraken_futures":
+                    if snapshot.get("market") == "bybit_linear":
+                        mark = await get_bybit_futures_mark_price(snapshot["symbol"])
+                        exit_quote = mark
+                    elif snapshot.get("market") == "kraken_futures":
                         mark = await get_kraken_futures_mark_price(snapshot["symbol"])
                         exit_quote = mark
                     elif snapshot.get("market") == "binance_usdm":
@@ -2670,15 +2793,22 @@ async def _automatic_scan_cycle() -> None:
         try:
             try:
                 futures_report = await asyncio.wait_for(
-                    scan_kraken_futures_opportunities(limit=10), timeout=75.0
+                    scan_bybit_futures_opportunities(limit=10), timeout=75.0
                 )
-                futures_provider = "kraken"
-            except Exception as kraken_exc:
-                logger.warning("paper_kraken_futures_unavailable error=%s; trying Binance USD-M", type(kraken_exc).__name__)
-                futures_report = await asyncio.wait_for(
-                    scan_binance_futures_opportunities(limit=10), timeout=75.0
-                )
-                futures_provider = "binance"
+                futures_provider = "bybit"
+            except Exception as bybit_exc:
+                logger.warning("paper_bybit_futures_unavailable error=%s; trying Kraken", type(bybit_exc).__name__)
+                try:
+                    futures_report = await asyncio.wait_for(
+                        scan_kraken_futures_opportunities(limit=10), timeout=75.0
+                    )
+                    futures_provider = "kraken"
+                except Exception as kraken_exc:
+                    logger.warning("paper_kraken_futures_unavailable error=%s; trying Binance USD-M", type(kraken_exc).__name__)
+                    futures_report = await asyncio.wait_for(
+                        scan_binance_futures_opportunities(limit=10), timeout=75.0
+                    )
+                    futures_provider = "binance"
             PAPER_AUTO_SCAN_STATE["last_futures_scan_at"] = datetime.now(timezone.utc).isoformat()
             PAPER_AUTO_SCAN_STATE["last_futures_scan_summary"] = {
                 "provider": futures_provider,
@@ -2721,7 +2851,7 @@ async def _automatic_scan_cycle() -> None:
                     if side == "LONG" else (entry + 1.5 * atr, entry - 3.0 * atr)
                 )
                 result = _open_global_paper_trade(
-                    symbol=str(item["symbol"]), market=("kraken_futures" if futures_provider == "kraken" else "binance_usdm"), side=side,
+                    symbol=str(item["symbol"]), market=("bybit_linear" if futures_provider == "bybit" else "kraken_futures" if futures_provider == "kraken" else "binance_usdm"), side=side,
                     entry=entry, stop=stop, target=target,
                     score=float(item["opportunity_score"]), quote_currency=str(futures_report.get("quote_currency") or "USD"),
                 )
