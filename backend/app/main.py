@@ -1776,7 +1776,7 @@ async def _automatic_scan_cycle() -> None:
         logger.warning("paper_scan_lock_acquired wait_seconds=%.3f", lock_wait_seconds)
         cycle_started = time.monotonic()
         PAPER_AUTO_SCAN_STATE["last_started_at"] = datetime.now(timezone.utc).isoformat()
-        logger.info("paper_scan_cycle_started quotes=IRT,USDT interval_seconds=%s", PAPER_AUTO_SCAN_INTERVAL_SECONDS)
+        logger.warning("paper_scan_cycle_started quotes=IRT,USDT interval_seconds=%s", PAPER_AUTO_SCAN_INTERVAL_SECONDS)
         reports: dict[str, dict[str, Any]] = {}
         errors: dict[str, str] = {}
 
@@ -1784,7 +1784,7 @@ async def _automatic_scan_cycle() -> None:
         # opportunities or diagnostics from the other market.
         for quote in ("IRT", "USDT"):
             quote_started = time.monotonic()
-            logger.info("paper_scan_market_started quote=%s", quote)
+            logger.warning("paper_scan_market_started quote=%s", quote)
             try:
                 reports[quote] = await scan_nobitex_opportunities(
                     quote=quote,
@@ -1798,7 +1798,7 @@ async def _automatic_scan_cycle() -> None:
                     view="full",
                 )
                 report = reports[quote]
-                logger.info(
+                logger.warning(
                     "paper_scan_market_completed quote=%s elapsed_seconds=%.1f observed=%s orderbook_candidates=%s technical=%s confirmed=%s",
                     quote,
                     time.monotonic() - quote_started,
@@ -1960,7 +1960,7 @@ async def _automatic_scan_cycle() -> None:
             "note": "هر دو بازار IRT و USDT پایش می‌شوند؛ ورود خودکار آزمایشی فعلاً فقط برای جفت‌های IRT مجاز است.",
         }
         scan_number = PAPER_AUTO_SCAN_STATE["scan_count"]
-        logger.info(
+        logger.warning(
             "paper_scan_cycle_completed scan=%s elapsed_seconds=%.1f opened=%s candidates=%s errors=%s",
             scan_number,
             time.monotonic() - cycle_started,
@@ -1969,7 +1969,7 @@ async def _automatic_scan_cycle() -> None:
             errors,
         )
         if scan_number == 1 or scan_number % 5 == 0 or opened or errors:
-            logger.info(
+            logger.warning(
                 "paper_scan_diagnostics scan=%s markets=%s entries=%s errors=%s",
                 scan_number,
                 quote_summaries,
