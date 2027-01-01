@@ -24,7 +24,7 @@ from .diagnostics import router as diagnostics_router
 from .macro import get_usd_market_context
 from .exchanges.binance import get_spot_universe as get_binance_spot_universe, get_orderbook as get_binance_orderbook, get_klines as get_binance_klines, ExchangeDataError as BinanceDataError
 from .exchanges.binance_futures import get_futures_universe, get_futures_orderbook, get_futures_klines, get_mark_price as get_binance_futures_mark_price, BinanceFuturesError
-from .exchanges.kraken_futures import get_universe as get_kraken_futures_universe, get_orderbook as get_kraken_futures_orderbook, get_candles as get_kraken_futures_candles, get_mark_price as get_kraken_futures_mark_price, KrakenFuturesError
+from .exchanges.kraken_futures import get_universe_snapshot as get_kraken_futures_universe_snapshot, get_orderbook as get_kraken_futures_orderbook, get_candles as get_kraken_futures_candles, get_mark_price as get_kraken_futures_mark_price, KrakenFuturesError
 from .exchanges.bybit import get_universe as get_bybit_futures_universe, get_orderbook as get_bybit_futures_orderbook, get_klines as get_bybit_futures_klines, get_mark_price as get_bybit_futures_mark_price, BybitMarketDataError
 from .global_paper import new_account as new_global_paper_account, open_position as open_global_position, close_position as close_global_position, mark_position as mark_global_position, account_snapshot as global_account_snapshot
 from .exchanges.twelvedata import DEFAULT_FX_SYMBOLS, is_configured as twelvedata_is_configured, get_fx_candles, get_fx_quote, TwelveDataError
@@ -1501,12 +1501,42 @@ async def scan_kraken_futures_opportunities(
     limit: int = Query(10, ge=5, le=20, description="تعداد قراردادهای دائمی USD برتر"),
 ):
     """Scan public Kraken perpetual futures for symmetric BUY/SELL setups."""
-    symbols = await asyncio.wait_for(get_kraken_futures_universe(limit=min(limit * 2, 30)), timeout=15.0)
+    symbols, ticker_snapshot = await asyncio.wait_for(
+        get_kraken_futures_universe_snapshot(limit=min(limit * 2, 30)), timeout=15.0
+    )
     semaphore = asyncio.Semaphore(4)
     async def inspect_book(symbol: str):
         async with semaphore:
             book = await get_kraken_futures_orderbook(symbol)
         analysis = analyze_orderbook(book)
+        ticker = ticker_snapshot.get(symbol)
+        if ticker and analysis.get("status") == "observed":
+            book_bid = float(analysis["best_bid"])
+            book_ask = float(analysis["best_ask"])
+            ticker_bid = float(ticker["bid"])
+            ticker_ask = float(ticker["ask"])
+            bid_delta = abs(book_bid - ticker_bid) / ticker_bid * 100
+            ask_delta = abs(book_ask - ticker_ask) / ticker_ask * 100
+            ticker_mid = (ticker_bid + ticker_ask) / 2
+            ticker_spread = (ticker_ask - ticker_bid) / ticker_mid * 100 if ticker_mid > 0 else None
+            analysis["ticker_diagnostics"] = {
+                "ticker_bid": ticker_bid,
+                "ticker_ask": ticker_ask,
+                "ticker_mark": float(ticker["mark"]),
+                "ticker_spread_percent": round(ticker_spread, 8) if ticker_spread is not None else None,
+                "book_bid_delta_from_ticker_percent": round(bid_delta, 8),
+                "book_ask_delta_from_ticker_percent": round(ask_delta, 8),
+                "book_ticker_consistent_within_0_1_percent": bid_delta <= 0.1 and ask_delta <= 0.1,
+            }
+            logger.warning(
+                "kraken_book_ticker_check symbol=%s book_bid=%s book_ask=%s ticker_bid=%s ticker_ask=%s ticker_spread_pct=%s bid_delta_pct=%s ask_delta_pct=%s",
+                symbol, book_bid, book_ask, ticker_bid, ticker_ask,
+                analysis["ticker_diagnostics"]["ticker_spread_percent"],
+                analysis["ticker_diagnostics"]["book_bid_delta_from_ticker_percent"],
+                analysis["ticker_diagnostics"]["book_ask_delta_from_ticker_percent"],
+            )
+        else:
+            logger.warning("kraken_book_ticker_check_unavailable symbol=%s ticker_snapshot_present=%s", symbol, bool(ticker))
         analysis["contract_type"] = book.get("contract_type", "linear")
         analysis["contract_size"] = float(book.get("contract_size") or 1.0)
         if analysis.get("status") != "observed":
