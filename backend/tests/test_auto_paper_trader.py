@@ -278,3 +278,88 @@ def test_scan_worker_survives_transient_cycle_failure(monkeypatch):
 
     asyncio.run(run_worker())
     assert attempts[:2] == [1, 2]
+
+
+
+def test_fx_entry_snapshot_rejects_stale_candles():
+    now = 1_800_000_000
+    fresh = {
+        "latest_5m_close_time": now - 300,
+        "latest_15m_close_time": now - 900,
+    }
+    assert main._fx_entry_snapshot_block_reason(fresh, now) is None
+    stale_5m = {**fresh, "latest_5m_close_time": now - 601}
+    assert main._fx_entry_snapshot_block_reason(stale_5m, now) == "fx_technical_snapshot_stale"
+    future = {**fresh, "latest_15m_close_time": now + 1}
+    assert main._fx_entry_snapshot_block_reason(future, now) == "fx_technical_snapshot_stale"
+
+
+def test_auto_paper_entry_returns_exact_safe_ledger_rejection_detail(monkeypatch):
+    _isolated_account(monkeypatch)
+
+    async def fresh_book(_symbol):
+        return {
+            "exchange": "nobitex",
+            "symbol": "TESTIRT",
+            "bids": [{"price": 999.0, "amount": 30_000.0}],
+            "asks": [{"price": 1001.0, "amount": 30_000.0}],
+        }
+
+    def reject_open(_request):
+        raise HTTPException(status_code=400, detail="سقف زیان روزانه/ریسک باز اجازه معامله جدید نمی‌دهد.")
+
+    monkeypatch.setattr(main, "get_nobitex_orderbook", fresh_book)
+    monkeypatch.setattr(main, "_paper_open_locked", reject_open)
+    result = asyncio.run(main._auto_open_paper_candidate_async(_candidate()))
+
+    assert result["rejected_reason"] == "paper_risk_or_ledger_rejected"
+    assert result["rejection_status_code"] == 400
+    assert "سقف زیان روزانه" in result["rejection_detail"]
+
+
+def test_global_paper_open_rolls_back_memory_when_database_persist_fails(monkeypatch):
+    account = main.new_global_paper_account(10_000.0)
+    monkeypatch.setattr(main, "GLOBAL_PAPER_ACCOUNT", account)
+    monkeypatch.setattr(main, "_paper_storage_is_durable", lambda: True)
+
+    def fail_persist():
+        raise RuntimeError("simulated database failure")
+
+    monkeypatch.setattr(main, "_persist_global_paper_account", fail_persist)
+    result = main._open_global_paper_trade(
+        symbol="BTCUSDT", market="kraken_futures", side="LONG",
+        entry=100.0, stop=98.0, target=104.0, score=90.0,
+        quote_currency="USD",
+    )
+
+    assert result["rejected_reason"] == "global_paper_persistence_failed"
+    assert account["positions"] == {}
+    assert account["cash_usd"] == 10_000.0
+    assert account["next_trade_id"] == 1
+
+
+def test_global_paper_close_rolls_back_memory_when_database_persist_fails(monkeypatch):
+    account = main.new_global_paper_account(10_000.0)
+    opened = main.open_global_position(
+        account, symbol="BTCUSDT", market="kraken_futures", side="LONG",
+        entry_price=100.0, stop_price=98.0, target_price=104.0, score=90.0,
+    )
+    trade = opened["trade"]
+    original_cash = account["cash_usd"]
+    original_trade = dict(trade)
+    monkeypatch.setattr(main, "GLOBAL_PAPER_ACCOUNT", account)
+
+    def fail_persist():
+        raise RuntimeError("simulated database failure")
+
+    monkeypatch.setattr(main, "_persist_global_paper_account", fail_persist)
+    try:
+        main._close_global_paper_trade(trade["trade_id"], 105.0, "take_profit")
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("database failure must be surfaced after rollback")
+
+    assert account["cash_usd"] == original_cash
+    assert account["positions"][trade["trade_id"]] == original_trade
+    assert account["journal"] == []
