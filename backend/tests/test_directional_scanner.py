@@ -35,7 +35,7 @@ def test_analyze_candles_identifies_bearish_setup_and_short_risk_levels():
     assert result["setup"] != "watch_long"
 
 
-def test_directional_scoring_confirms_sell_only_with_persistent_sell_pressure():
+def test_directional_scoring_does_not_require_persistent_sell_pressure():
     bearish = {
         "status": "analyzed",
         "setup": "no_setup",
@@ -51,11 +51,11 @@ def test_directional_scoring_confirms_sell_only_with_persistent_sell_pressure():
     assert classification == "multi_timeframe_watch_short"
     assert direction == "SELL"
 
-    _, pending, _, pending_direction = score_directional_opportunity(
+    _, nonpersistent, _, nonpersistent_direction = score_directional_opportunity(
         bearish, bearish, "sell_side", 0.6, False
     )
-    assert pending == "confirmation_pending_watch_only"
-    assert pending_direction == "SELL"
+    assert nonpersistent == "multi_timeframe_watch_short"
+    assert nonpersistent_direction == "SELL"
 
 
 def test_directional_scoring_confirms_buy_with_persistent_buy_pressure():
@@ -72,6 +72,12 @@ def test_directional_scoring_confirms_buy_with_persistent_buy_pressure():
     )
     assert classification == "multi_timeframe_watch_long"
     assert direction == "BUY"
+
+    _, nonpersistent_classification, _, nonpersistent_direction = score_directional_opportunity(
+        bullish, bullish, "buy_side", 0.6, False
+    )
+    assert nonpersistent_classification == "multi_timeframe_watch_long"
+    assert nonpersistent_direction == "BUY"
 
 
 def test_sell_pressure_requires_three_consecutive_observations():

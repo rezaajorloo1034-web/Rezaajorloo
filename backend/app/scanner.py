@@ -566,18 +566,20 @@ def score_opportunity(
         return None, "technical_data_unavailable", "داده تکنیکال ناکافی یا قدیمی؛ امتیاز معتبر صادر نشد"
     both_bullish = five_min.get("setup") == "watch_long" and fifteen_min.get("setup") == "watch_long"
     pressure_adjustment = 3 if pressure == "buy_side" else (-15 if pressure == "sell_side" else 0)
+    persistence_bonus = 1 if pressure == "buy_side" and persistent_buy_pressure else 0
     cost_penalty = min(max(0.0, float(estimated_total_cost_percent or 0.0)) * 5, 10)
     raw_score = (int(five_min.get("technical_score") or 0) + int(fifteen_min.get("technical_score") or 0)) / 2
-    score = round(max(0.0, min(100.0, raw_score + pressure_adjustment - cost_penalty)), 2)
+    score = round(max(0.0, min(100.0, raw_score + pressure_adjustment + persistence_bonus - cost_penalty)), 2)
     if both_bullish and pressure == "sell_side":
         return score, "orderbook_conflict_watch_only", "تأیید تکنیکال صعودی است اما فشار فروش دفتر سفارش مانع تأیید نهایی است"
     if both_bullish:
         volume_ratio_15m = fifteen_min.get("volume_ratio_vs_20")
         if not isinstance(volume_ratio_15m, (int, float)) or not isfinite(float(volume_ratio_15m)) or float(volume_ratio_15m) < 0.8:
             return score, "confirmation_pending_watch_only", "حجم ۱۵ دقیقه کمتر از ۸۰٪ میانگین ۲۰ کندل است؛ تأیید حجمی کافی نیست"
-        if pressure != "buy_side" or not persistent_buy_pressure:
-            return score, "confirmation_pending_watch_only", "فشار خرید دفتر سفارش باید در حداقل ۳ اسکن متوالی تأیید شود"
-        return score, "multi_timeframe_watch_long", "هم‌جهتی دو تایم‌فریم، حجم قابل قبول ۱۵ دقیقه و فشار خرید پایدار؛ فقط نامزد بررسی"
+        # Order-book imbalance is a confirmation signal, not a mandatory entry gate.
+        # An opposing sell-side book remains a hard veto above; balanced or non-persistent
+        # buying is allowed to proceed to score, cost, fresh-book and risk checks.
+        return score, "multi_timeframe_watch_long", "هم‌جهتی دو تایم‌فریم و حجم قابل قبول؛ فشار دفتر سفارش به‌عنوان تأیید کمکی لحاظ شد"
     if five_min.get("setup") == "watch_long" or fifteen_min.get("setup") == "watch_long":
         return score, "timeframe_conflict_watch_only", "ناهم‌جهتی تایم‌فریم‌ها؛ فقط زیرنظر"
     return score, "no_confirmed_setup", "شرایط ورود هم‌زمان تأیید نشد"
@@ -602,17 +604,20 @@ def score_directional_opportunity(
         return None, "no_confirmed_directional_setup", "دو تایم‌فریم هم‌جهت نیستند؛ ورود تأیید نشد.", None
     expected_pressure = "buy_side" if direction == "BUY" else "sell_side"
     pressure_adjustment = 3 if pressure == expected_pressure else (-15 if pressure in ("buy_side", "sell_side") else 0)
+    persistence_bonus = 1 if pressure == expected_pressure and persistent_pressure else 0
     cost_penalty = min(max(0.0, float(estimated_total_cost_percent or 0.0)) * 5, 10)
     if direction == "BUY":
         raw_score = (int(five_min.get("technical_score") or 0) + int(fifteen_min.get("technical_score") or 0)) / 2
     else:
         raw_score = (int(five_min.get("bearish_technical_score") or 0) + int(fifteen_min.get("bearish_technical_score") or 0)) / 2
-    score = round(max(0.0, min(100.0, raw_score + pressure_adjustment - cost_penalty)), 2)
-    if pressure != expected_pressure or not persistent_pressure:
-        return score, "confirmation_pending_watch_only", f"جهت {direction} از نظر تکنیکال هم‌راستاست اما فشار متناظر دفتر سفارش هنوز پایدار تأیید نشده است.", direction
+    score = round(max(0.0, min(100.0, raw_score + pressure_adjustment + persistence_bonus - cost_penalty)), 2)
+    # Keep an opposing live book as a veto, but do not require three repeated
+    # snapshots when the book is balanced or the expected side is not persistent.
+    if pressure in ("buy_side", "sell_side") and pressure != expected_pressure:
+        return score, "confirmation_pending_watch_only", f"جهت {direction} از نظر تکنیکال هم‌راستاست اما فشار دفتر سفارش در جهت مخالف است.", direction
     if direction == "SELL":
-        return score, "multi_timeframe_watch_short", "روند نزولی در دو تایم‌فریم و فشار فروش پایدار؛ نامزد فروش آزمایشی پس از کنترل ریسک.", direction
-    return score, "multi_timeframe_watch_long", "روند صعودی در دو تایم‌فریم و فشار خرید پایدار؛ نامزد خرید آزمایشی پس از کنترل ریسک.", direction
+        return score, "multi_timeframe_watch_short", "روند نزولی در دو تایم‌فریم؛ فشار فروش به امتیاز کمک می‌کند و نامزد ورود پس از کنترل ریسک است.", direction
+    return score, "multi_timeframe_watch_long", "روند صعودی در دو تایم‌فریم؛ فشار خرید به امتیاز کمک می‌کند و نامزد ورود پس از کنترل ریسک است.", direction
 
 
 def analyze_price_action_candles(

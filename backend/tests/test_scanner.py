@@ -325,7 +325,7 @@ def test_analyze_candles_applies_ten_percent_risk_safety_buffer():
 def test_sell_side_pressure_is_a_hard_veto_for_bullish_confirmation():
     from app.scanner import score_opportunity
 
-    bullish = {"status": "analyzed", "setup": "watch_long", "technical_score": 90}
+    bullish = {"status": "analyzed", "setup": "watch_long", "technical_score": 90, "volume_ratio_vs_20": 1.0}
     score, classification, _ = score_opportunity(bullish, bullish, "sell_side", 0.6)
     assert score is not None
     assert classification == "orderbook_conflict_watch_only"
@@ -334,9 +334,14 @@ def test_sell_side_pressure_is_a_hard_veto_for_bullish_confirmation():
     _, balanced_classification, _ = score_opportunity(
         bullish, bullish, "balanced", 0.6, persistent_buy_pressure=False
     )
-    assert balanced_classification == "confirmation_pending_watch_only"
+    assert balanced_classification == "multi_timeframe_watch_long"
 
-    # Three consecutive buy-side observations alone are not enough if 15m volume is weak.
+    _, nonpersistent_buy_classification, _ = score_opportunity(
+        bullish, bullish, "buy_side", 0.6, persistent_buy_pressure=False
+    )
+    assert nonpersistent_buy_classification == "multi_timeframe_watch_long"
+
+    # Three repeated book snapshots do not override weak 15m volume.
     weak_volume = {**bullish, "volume_ratio_vs_20": 0.79}
     strong_volume = {**bullish, "volume_ratio_vs_20": 1.0}
     _, weak_volume_classification, _ = score_opportunity(
@@ -348,6 +353,35 @@ def test_sell_side_pressure_is_a_hard_veto_for_bullish_confirmation():
         strong_volume, strong_volume, "buy_side", 0.6, persistent_buy_pressure=True
     )
     assert persistent_classification == "multi_timeframe_watch_long"
+
+
+def test_directional_confirmation_does_not_require_three_persistent_book_scans():
+    from app.scanner import score_directional_opportunity
+
+    bullish = {
+        "status": "analyzed", "setup": "watch_long", "technical_score": 85,
+        "bearish_setup": None, "bearish_technical_score": 30,
+    }
+    bearish = {
+        "status": "analyzed", "setup": None, "technical_score": 30,
+        "bearish_setup": "watch_short", "bearish_technical_score": 85,
+    }
+    _, long_class, _, long_direction = score_directional_opportunity(
+        bullish, bullish, "balanced", 0.3, persistent_pressure=False
+    )
+    assert long_class == "multi_timeframe_watch_long"
+    assert long_direction == "BUY"
+
+    _, short_class, _, short_direction = score_directional_opportunity(
+        bearish, bearish, "balanced", 0.3, persistent_pressure=False
+    )
+    assert short_class == "multi_timeframe_watch_short"
+    assert short_direction == "SELL"
+
+    _, conflict_class, _, _ = score_directional_opportunity(
+        bullish, bullish, "sell_side", 0.3, persistent_pressure=False
+    )
+    assert conflict_class == "confirmation_pending_watch_only"
 
 
 
