@@ -12,7 +12,7 @@ from typing import Literal
 import psycopg
 from psycopg.types.json import Jsonb
 from fastapi import APIRouter, Header, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 router = APIRouter(prefix="/integrations/tradingview", tags=["TradingView"])
 
@@ -34,6 +34,11 @@ class TradingViewAlert(BaseModel):
     alert_time: datetime | None = None
     strategy: str | None = Field(default=None, max_length=120)
     note: str | None = Field(default=None, max_length=500)
+
+    @field_validator("side", mode="before")
+    @classmethod
+    def normalize_side(cls, value):
+        return str(value).upper()
 
 
 def initialize_storage() -> bool:
