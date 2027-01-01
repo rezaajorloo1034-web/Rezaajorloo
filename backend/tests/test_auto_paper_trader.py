@@ -371,11 +371,27 @@ def test_global_paper_close_rolls_back_memory_when_database_persist_fails(monkey
 
 
 def test_futures_technical_shortlist_honors_requested_limit():
-    candidates = [{"symbol": f"PAIR{i}"} for i in range(24)]
-    selected = main._select_technical_shortlist(candidates, 24)
-    assert len(selected) == 24
-    assert selected[-1]["symbol"] == "PAIR23"
+    candidates = [{"symbol": f"PAIR{i}"} for i in range(34)]
+    selected = main._select_technical_shortlist(candidates, 34)
+    assert len(selected) == 34
+    assert selected[-1]["symbol"] == "PAIR33"
     assert len(main._select_technical_shortlist(candidates, 10)) == 10
+
+
+def test_technical_data_quality_diagnostics_explain_unavailable_frames():
+    diagnostics = main._technical_data_quality_diagnostics([{
+        "technical_analysis": {
+            "5m": {"status": "unavailable", "reason": "candle_fetch_failed", "data_quality_flags": ["stale_snapshot"]},
+            "15m": {"status": "analyzed", "reason": None, "data_quality_flags": []},
+        },
+        "timeframe_alignment_status": "skewed",
+        "entry_price_alignment_status": "diverged",
+    }])
+    assert diagnostics["frame_statuses"] == {"5m:unavailable": 1, "15m:analyzed": 1}
+    assert diagnostics["frame_reasons"]["5m:candle_fetch_failed"] == 1
+    assert diagnostics["data_quality_flags"]["5m:stale_snapshot"] == 1
+    assert diagnostics["timeframe_alignment"] == {"skewed": 1}
+    assert diagnostics["entry_price_alignment"] == {"diverged": 1}
 
 
 def test_global_futures_entry_refreshes_book_and_preserves_inverse_contract_metadata(monkeypatch):
