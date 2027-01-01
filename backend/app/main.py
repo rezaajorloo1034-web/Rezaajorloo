@@ -1111,22 +1111,34 @@ async def scan_binance_opportunities(
                 - int(fifteen.get("latest_closed_candle_time", 0))
             ) <= 900
         )
+        pressure = item.get("orderbook_pressure")
+        pressure_history = _record_orderbook_pressure(
+            f"BINANCE:{symbol}", str(pressure or "balanced"),
+            int(datetime.now(timezone.utc).timestamp()),
+        )
+        persistent_pressure = (
+            pressure == "buy_side" and pressure_history["persistent_buy_pressure"]
+        ) or (
+            pressure == "sell_side" and pressure_history["persistent_sell_pressure"]
+        )
+        item["pressure_persistence"] = pressure_history
         if timeframe_aligned:
             score, classification, label, direction = score_directional_opportunity(
-                five, fifteen, item.get("orderbook_pressure"),
+                five, fifteen, pressure,
                 float(item.get("estimated_total_cost_percent") or 0.0),
-                False,
+                persistent_pressure,
             )
-            item["trade_direction"] = direction
         else:
-            score, classification, label = (
+            score, classification, label, direction = (
                 None, "technical_data_unavailable",
                 "داده یکی از تایم‌فریم‌های بسته‌شده برای تأیید معتبر کافی نیست.",
+                None,
             )
+        item["trade_direction"] = direction
         item["opportunity_score"] = score
         item["classification"] = classification
         item["classification_label"] = label
-        item["trade_signal"] = None
+        item["trade_signal"] = direction if classification in ("multi_timeframe_watch_long", "multi_timeframe_watch_short") else None
         item["automatic_paper_entry_enabled"] = False
         return item
 
@@ -1156,8 +1168,10 @@ async def scan_binance_opportunities(
         "technical_analysis_count": len(technical_targets),
         "confirmed_multi_timeframe_watch_count": sum(
             1 for item in shortlist
-            if item.get("classification") == "multi_timeframe_watch_long"
+            if item.get("classification") in ("multi_timeframe_watch_long", "multi_timeframe_watch_short")
         ),
+        "buy_watch_count": sum(1 for item in shortlist if item.get("classification") == "multi_timeframe_watch_long"),
+        "sell_watch_count": sum(1 for item in shortlist if item.get("classification") == "multi_timeframe_watch_short"),
         "request_error_count": errors,
         "filters": {
             "max_spread_percent": 0.75,
