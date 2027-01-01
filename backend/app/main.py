@@ -2901,13 +2901,8 @@ def _paper_candidate_entry_block_reason(item: dict[str, Any]) -> str | None:
         return "timeframe_alignment_failed"
     if item.get("entry_price_alignment_status") != "aligned":
         return "entry_price_alignment_failed"
-    persistence = item.get("pressure_persistence") or {}
-    try:
-        consecutive_buy_scans = int(persistence.get("consecutive_buy_scans", 0))
-    except (TypeError, ValueError, OverflowError):
-        consecutive_buy_scans = 0
-    if item.get("orderbook_pressure") != "buy_side" or persistence.get("persistent_buy_pressure") is not True or consecutive_buy_scans < 3:
-        return "persistent_buy_pressure_not_confirmed"
+    # Order-book persistence is advisory (see score_opportunity); a fresh book,
+    # opposing-pressure veto, spread/cost, volume, timeframe and risk checks remain.
     try:
         estimated_cost = float(item.get("estimated_total_cost_percent"))
     except (TypeError, ValueError, OverflowError):
@@ -3706,7 +3701,7 @@ def paper_automation_status():
         "entry_policy": {
             "minimum_score": PAPER_AUTO_ENTRY_MIN_SCORE,
             "required_classification": "multi_timeframe_watch_long",
-            "required_consecutive_buy_scans": 3,
+            "required_consecutive_buy_scans": 0,
             "maximum_entry_drift_percent": PAPER_AUTO_MAX_ENTRY_DRIFT_PERCENT,
             "maximum_estimated_total_cost_percent": PAPER_AUTO_MAX_ESTIMATED_COST_PERCENT,
             "minimum_top10_depth_toman": PAPER_AUTO_MIN_SIDE_DEPTH_TOMAN,
