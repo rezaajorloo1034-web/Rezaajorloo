@@ -93,6 +93,37 @@ def test_auto_paper_entry_rechecks_market_and_applies_risk_limits(monkeypatch):
     assert len(account["positions"]) == 1
 
 
+def test_auto_paper_entry_blocks_recent_stop_loss_reentry(monkeypatch):
+    account = _isolated_account(monkeypatch)
+    account["journal"].append({
+        "symbol": "TESTIRT",
+        "status": "closed",
+        "exit_reason": "stop_loss",
+        "closed_at": main.datetime.now(main.timezone.utc).isoformat(),
+    })
+
+    async def should_not_fetch(_symbol):
+        raise AssertionError("cooldown candidates must not reach the exchange recheck")
+
+    monkeypatch.setattr(main, "get_nobitex_orderbook", should_not_fetch)
+    result = asyncio.run(main._auto_open_paper_candidate_async(_candidate()))
+
+    assert result is None
+    assert account["positions"] == {}
+    assert main._paper_symbol_cooldown_remaining_seconds("TESTIRT") > 0
+
+
+def test_paper_symbol_cooldown_expires_and_does_not_apply_after_take_profit(monkeypatch):
+    account = _isolated_account(monkeypatch)
+    closed_at = main.datetime.now(main.timezone.utc) - main.timedelta(seconds=main.PAPER_AUTO_STOP_LOSS_COOLDOWN_SECONDS + 5)
+    account["journal"].append({
+        "symbol": "TESTIRT", "exit_reason": "stop_loss", "closed_at": closed_at.isoformat(),
+    })
+    assert main._paper_symbol_cooldown_remaining_seconds("TESTIRT") == 0
+    account["journal"][-1]["exit_reason"] = "take_profit"
+    assert main._paper_symbol_cooldown_remaining_seconds("TESTIRT") == 0
+
+
 def test_auto_paper_entry_rejects_stale_or_thin_recheck(monkeypatch):
     account = _isolated_account(monkeypatch)
 
