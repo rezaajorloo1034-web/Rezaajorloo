@@ -1390,7 +1390,15 @@ async def scan_kraken_futures_opportunities(
         analysis["estimated_total_cost_percent"] = round(
             float(analysis.get("spread_percent") or 0.0) + 0.10 + 0.10, 8
         )
-        analysis["asset_class"] = "crypto_usd_perpetual"
+        analysis["asset_class"] = (
+            "precious_metal_perpetual" if symbol in ("PF_XAUUSD", "PF_XAGUSD")
+            else "energy_perpetual" if symbol in ("PF_WTIOILUSD", "PF_BRENTOILUSD", "PF_NATGASUSD")
+            else "crypto_usd_perpetual"
+        )
+        if symbol == "PF_XAUUSD":
+            analysis["instrument_note"] = "قرارداد دائمی مبتنی بر شاخص ۲۴/۷ طلا؛ قیمت اسپات نقدی XAU/USD نیست."
+        elif symbol == "PF_XAGUSD":
+            analysis["instrument_note"] = "قرارداد دائمی مبتنی بر شاخص ۲۴/۷ نقره؛ قیمت اسپات نقدی XAG/USD نیست."
         analysis["short_selling_supported"] = True
         return analysis
 
