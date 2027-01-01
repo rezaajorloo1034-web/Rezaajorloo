@@ -1239,12 +1239,14 @@ async def scan_forex_opportunities():
         fifteen_close_time = int(fifteen_raw[-1]["time"]) + 900
         five_age = now_ts - five_close_time
         fifteen_age = now_ts - fifteen_close_time
-        if not (0 <= five_age <= 600 and 0 <= fifteen_age <= 900 and abs(five_close_time - fifteen_close_time) <= 900):
+        quote_age = now_ts - int(quote.get("quote_timestamp_unix") or 0)
+        if not (0 <= five_age <= 600 and 0 <= fifteen_age <= 900 and abs(five_close_time - fifteen_close_time) <= 900 and 0 <= quote_age <= 180):
             return {
                 "symbol": symbol,
                 "status": "stale_or_misaligned_data",
                 "latest_5m_close_time": five_close_time,
                 "latest_15m_close_time": fifteen_close_time,
+                "quote_age_seconds": quote_age,
                 "trade_signal": None,
                 "paper_auto_entry_enabled": False,
             }
