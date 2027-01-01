@@ -1,4 +1,4 @@
-"""Conservative USD-denominated global paper ledger for long and short positions."""
+"""Conservative USD-denominated global paper ledger for linear and inverse contracts."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -18,11 +18,35 @@ def new_account(starting_capital_usd: float = 10_000.0) -> dict[str, Any]:
     }
 
 
+def _unit_notional(entry_price: float, contract_type: str, contract_size: float) -> float:
+    return contract_size if contract_type == "inverse" else entry_price * contract_size
+
+
+def _unit_risk(entry_price: float, stop_price: float, contract_type: str, contract_size: float) -> float:
+    distance = abs(entry_price - stop_price)
+    return contract_size * (distance / entry_price if contract_type == "inverse" else distance)
+
+
+def _position_pnl(trade: dict[str, Any], price: float) -> float:
+    sign = 1 if trade["side"] == "LONG" else -1
+    entry = float(trade["entry_price"])
+    size = float(trade["quantity"]) * float(trade.get("contract_size", 1.0))
+    if trade.get("contract_type", "linear") == "inverse":
+        return size * ((float(price) - entry) / entry) * sign
+    return size * (float(price) - entry) * sign
+
+
+def _position_exit_notional(trade: dict[str, Any], price: float) -> float:
+    size = float(trade["quantity"]) * float(trade.get("contract_size", 1.0))
+    if trade.get("contract_type", "linear") == "inverse":
+        return size
+    return size * float(price)
+
+
 def _equity(account: dict[str, Any]) -> float:
     locked_margin = sum(float(p["margin_usd"]) for p in account["positions"].values())
     unrealized = sum(
-        float(p["quantity"]) * (float(p.get("last_mark_price", p["entry_price"])) - float(p["entry_price"]))
-        * (1 if p["side"] == "LONG" else -1)
+        _position_pnl(p, float(p.get("last_mark_price", p["entry_price"])))
         for p in account["positions"].values()
     )
     return float(account["cash_usd"]) + locked_margin + unrealized
@@ -43,13 +67,20 @@ def open_position(
     max_open_risk_fraction: float = 0.02,
     max_exposure_fraction: float = 0.20,
     max_positions: int = 5,
+    contract_type: str = "linear",
+    contract_size: float = 1.0,
+    quote_currency: str = "USD",
 ) -> dict[str, Any]:
     side = str(side).upper()
     symbol = str(symbol).upper()
     market = str(market).lower()
+    contract_type = str(contract_type).lower()
     entry, stop, target = float(entry_price), float(stop_price), float(target_price)
+    contract_size = float(contract_size)
     if side not in ("LONG", "SHORT"):
         return {"rejected_reason": "invalid_direction"}
+    if contract_type not in ("linear", "inverse") or not (contract_size > 0 and contract_size < float("inf")):
+        return {"rejected_reason": "invalid_contract_specification"}
     if not symbol or not market or not all(0 < v < float("inf") for v in (entry, stop, target)):
         return {"rejected_reason": "invalid_trade_prices"}
     if side == "LONG" and not stop < entry < target:
@@ -67,12 +98,15 @@ def open_position(
         risk_budget = max(0.0, equity * max_open_risk_fraction - existing_risk)
     if risk_budget <= 0:
         return {"rejected_reason": "global_open_risk_limit"}
-    stop_distance = abs(entry - stop)
-    quantity = risk_budget / stop_distance
+    unit_risk = _unit_risk(entry, stop, contract_type, contract_size)
+    unit_notional = _unit_notional(entry, contract_type, contract_size)
+    if unit_risk <= 0 or unit_notional <= 0:
+        return {"rejected_reason": "invalid_contract_risk_geometry"}
+    quantity = risk_budget / unit_risk
     max_notional = equity * max_exposure_fraction
-    quantity = min(quantity, max_notional / entry)
-    notional = quantity * entry
-    planned_loss = quantity * stop_distance
+    quantity = min(quantity, max_notional / unit_notional)
+    notional = quantity * unit_notional
+    planned_loss = quantity * unit_risk
     margin = notional  # 1x simulated exposure; no leverage.
     entry_fee = notional * fee_rate
     if quantity <= 0 or margin + entry_fee > float(account["cash_usd"]):
@@ -85,7 +119,9 @@ def open_position(
         "market": market,
         "symbol": symbol,
         "side": side,
-        "quote_currency": "USDT" if market.startswith("binance") else "USD",
+        "quote_currency": str(quote_currency).upper(),
+        "contract_type": contract_type,
+        "contract_size": contract_size,
         "entry_price": entry,
         "stop_price": stop,
         "target_price": target,
@@ -120,10 +156,9 @@ def close_position(
     if not (mark > 0 and mark < float("inf")):
         return None
     side_sign = 1 if trade["side"] == "LONG" else -1
-    # Adverse slippage on exit: sell lower for LONG, buy back higher for SHORT.
     fill = mark * (1 - slippage_rate if side_sign == 1 else 1 + slippage_rate)
-    gross = float(trade["quantity"]) * (fill - float(trade["entry_price"])) * side_sign
-    exit_fee = float(trade["quantity"]) * fill * fee_rate
+    gross = _position_pnl(trade, fill)
+    exit_fee = _position_exit_notional(trade, fill) * fee_rate
     net = gross - float(trade["entry_fee_usd"]) - exit_fee
     account["cash_usd"] = float(account["cash_usd"]) + float(trade["margin_usd"]) + gross - exit_fee
     closed = {
@@ -166,8 +201,7 @@ def account_snapshot(account: dict[str, Any]) -> dict[str, Any]:
     positions = list(account["positions"].values())
     locked = sum(float(p["margin_usd"]) for p in positions)
     unrealized = sum(
-        float(p["quantity"]) * (float(p["last_mark_price"]) - float(p["entry_price"]))
-        * (1 if p["side"] == "LONG" else -1)
+        _position_pnl(p, float(p.get("last_mark_price", p["entry_price"])))
         for p in positions
     )
     realized = sum(float(t.get("realized_pnl_usd", 0)) for t in account["journal"])
