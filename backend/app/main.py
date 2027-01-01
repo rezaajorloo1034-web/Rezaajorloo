@@ -2814,6 +2814,8 @@ async def _automatic_scan_cycle() -> None:
                 "provider": futures_provider,
                 "market_type": futures_report.get("market_type"),
                 "quote_currency": futures_report.get("quote_currency"),
+                "market_symbols": futures_report.get("market_symbols"),
+                "spread_statistics": futures_report.get("spread_statistics"),
                 "available_market_count": futures_report.get("available_market_count"),
                 "observed_market_count": futures_report.get("observed_market_count"),
                 "orderbook_candidate_count": futures_report.get("orderbook_candidate_count"),
