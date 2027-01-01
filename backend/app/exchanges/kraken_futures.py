@@ -147,9 +147,44 @@ def parse_closed_candles(payload: dict[str, Any], interval_seconds: int, now_ms:
     return candles
 
 
-async def get_universe(limit: int = 20) -> list[str]:
+def parse_ticker(payload: dict[str, Any], symbol: str) -> dict[str, float]:
+    """Normalize a single-contract ticker snapshot for orderbook cross-checks."""
+    ticker = payload.get("ticker")
+    if not isinstance(ticker, dict) or str(ticker.get("symbol", "")).upper() != symbol.upper():
+        raise KrakenFuturesError("Kraken ticker response symbol mismatch.")
+    try:
+        bid = float(ticker["bid"])
+        ask = float(ticker["ask"])
+        mark = float(ticker["markPrice"])
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        raise KrakenFuturesError("Kraken ticker bid/ask/mark is missing or invalid.") from exc
+    if not all(value > 0 and value < float("inf") for value in (bid, ask, mark)) or ask < bid:
+        raise KrakenFuturesError("Kraken ticker contains invalid bid/ask/mark prices.")
+    return {"bid": bid, "ask": ask, "mark": mark}
+
+
+async def get_universe_snapshot(limit: int = 20) -> tuple[list[str], dict[str, dict[str, float]]]:
     payload = await _get(f"{REST_BASE}/tickers")
-    return eligible_perpetuals(payload, limit)
+    tickers = payload.get("tickers")
+    if not isinstance(tickers, list):
+        raise KrakenFuturesError("Kraken ticker response has no tickers array.")
+    snapshot = {}
+    for item in tickers:
+        if not isinstance(item, dict):
+            continue
+        symbol = str(item.get("symbol", "")).upper()
+        try:
+            bid, ask, mark = float(item.get("bid") or 0), float(item.get("ask") or 0), float(item.get("markPrice") or 0)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if bid > 0 and ask >= bid and mark > 0:
+            snapshot[symbol] = {"bid": bid, "ask": ask, "mark": mark}
+    return eligible_perpetuals(payload, limit), snapshot
+
+
+async def get_universe(limit: int = 20) -> list[str]:
+    symbols, _ = await get_universe_snapshot(limit)
+    return symbols
 
 
 async def get_orderbook(symbol: str) -> dict[str, Any]:
