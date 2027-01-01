@@ -12,7 +12,7 @@ from typing import Any
 import httpx
 
 BASE_URL = "https://api.twelvedata.com"
-DEFAULT_FX_SYMBOLS = ("EUR/USD", "GBP/USD", "USD/JPY")
+DEFAULT_FX_SYMBOLS = ("EUR/USD", "GBP/USD", "USD/JPY", "XAU/USD", "XAG/USD")
 
 
 class TwelveDataError(RuntimeError):
