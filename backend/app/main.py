@@ -1046,6 +1046,7 @@ async def scan_binance_opportunities(
                 return_exceptions=True,
             )
         analyses = {}
+        now_ts = int(datetime.now(timezone.utc).timestamp())
         for label, history, interval in (
             ("5m", histories[0], 300),
             ("15m", histories[1], 900),
@@ -1064,10 +1065,27 @@ async def scan_binance_opportunities(
                     "message": "کمتر از ۵۵ کندل بسته‌شده معتبر دریافت شد.",
                 }
             else:
+                latest_close_time = int(history[-1]["time"]) + interval
+                snapshot_age = now_ts - latest_close_time
+                max_snapshot_age = 600 if interval == 300 else 900
+                if snapshot_age < 0 or snapshot_age > max_snapshot_age:
+                    analyses[label] = {
+                        "status": "unavailable",
+                        "trade_signal": None,
+                        "latest_closed_candle_time": latest_close_time,
+                        "snapshot_age_seconds": snapshot_age,
+                        "max_snapshot_age_seconds": max_snapshot_age,
+                        "data_quality_flags": ["stale_or_future_snapshot"],
+                        "message": "آخرین کندل بسته‌شده بایننس قدیمی یا دارای زمان نامعتبر است.",
+                    }
+                    continue
                 try:
                     analyses[label] = analyze_candles(
                         history, expected_interval_seconds=interval
                     )
+                    analyses[label]["latest_closed_candle_time"] = latest_close_time
+                    analyses[label]["snapshot_age_seconds"] = snapshot_age
+                    analyses[label]["max_snapshot_age_seconds"] = max_snapshot_age
                 except Exception as exc:
                     analyses[label] = {
                         "status": "invalid_data",
@@ -1076,7 +1094,15 @@ async def scan_binance_opportunities(
                     }
         item["technical_analysis"] = analyses
         five, fifteen = analyses["5m"], analyses["15m"]
-        if five.get("status") == "analyzed" and fifteen.get("status") == "analyzed":
+        timeframe_aligned = (
+            five.get("status") == "analyzed"
+            and fifteen.get("status") == "analyzed"
+            and abs(
+                int(five.get("latest_closed_candle_time", 0))
+                - int(fifteen.get("latest_closed_candle_time", 0))
+            ) <= 900
+        )
+        if timeframe_aligned:
             score, classification, label = score_opportunity(
                 five, fifteen, item.get("orderbook_pressure"),
                 float(item.get("estimated_total_cost_percent") or 0.0),
